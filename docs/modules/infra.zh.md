@@ -75,7 +75,7 @@ User-runtime、system-runtime 和 do-runtime 使用以下 AI runtime limit。默
 | `AI_WS_IDLE_TIMEOUT_MS` | `120000` | WebSocket 连续没有 provider frame 的最大间隔。 |
 | `AI_WS_MAX_DURATION_MS` | `1440000` | Adapter-specific clamp 前的 operator WebSocket lifetime cap。 |
 
-这些是 replica-local admission pool，不是 namespace quota、计费控制，也不会按每个请求的最大 byte allowance 预留内存。User 与 DO workload 使用较高默认值；AI 对 system-runtime 是例外的 operator-controlled workload，因此保持较低默认值。Kubernetes 和 Terraform profile 都是 deployment 起始配置，不是通用 WDL production capacity guarantee。Operator 可按 runtime service 覆盖这些设置而不重新定义 binding 合同。User-runtime 与 do-runtime 是独立服务，因此拥有彼此独立的 pool。Workerd 没有暴露 JavaScript queued-byte 或 WebSocket backpressure signal，因此 operator 必须按自身 frame 与 receiver-speed 分布同时规划 session pool 和 runtime 内存。代码拥有的 request、response、frame 和 aggregate byte cap 记录在 [AI 模块](ai.zh.md)。
+这些是 replica-local admission pool，不是 namespace quota、计费控制，也不会按每个请求的最大 byte allowance 预留内存。User 与 DO workload 使用较高默认值；AI 对 system-runtime 是例外的 operator-controlled workload，因此保持较低默认值。Kubernetes 和 Terraform profile 都是 deployment 起始配置，不是通用 WDL production capacity guarantee。Operator 可按 runtime service 覆盖这些设置而不重新定义 binding 合同。User-runtime 与 do-runtime 是独立服务，因此拥有彼此独立的 pool。Native WebSocket outgoing queue 使用 workerd 的 `bufferedAmount` 执行每个 destination 的 byte cap，但这不是进程级内存预留；operator 仍须按自身 frame 与 receiver-speed 分布同时规划 session pool 和 runtime 内存。Request、response、frame、累计和 queued-byte cap 记录在 [AI 模块](ai.zh.md)。
 
 AI client source 只由三个 base module owner 嵌入：`runtime/config-user.capnp`、`runtime/config-system.capnp` 和 `do-runtime/config.capnp`；local/evictable config 会 import 这些 worker graph。Cap'n Proto service list 不继承，因此每个具体 user-runtime、system-runtime 和 do-runtime config 都声明它绑定的 `ai-public-network` service。Production config 使用 public-only network service；local config 把同一 binding 路由到 deterministic fake provider Worker。
 
@@ -98,7 +98,7 @@ Stateful storage：
 
 ## Ownership / 失败语义
 
-- Scheduler 部署默认 1 个副本，当前 dispatch 路径具备多副本安全性。Terraform 会先启动 Fargate replacement，再 drain 旧 task，因此常规 rollout 不会刻意暂停调度。
+- Scheduler 默认 1 个副本；dispatch 协议、cron 语义和时区规则兼容时允许副本重叠。Terraform 通常先启动 Fargate replacement，再 drain 旧 task；cron 触发时间的计算规则变化时则应采用 [Scheduler 单独缩到零的流程](queues-cron.zh.md#部署--rollout-注意事项)。
 - Workflows 是独立 Rust service。
 - Scheduler 和 Workflows 默认最多 drain 25 秒 in-flight work；Compose、Kubernetes 和 Terraform ECS 均固定 30 秒 stop window，避免平台在默认应用 drain 结束前终止进程。部署如覆盖 `SCHEDULER_SHUTDOWN_DRAIN_MS` 或 `WORKFLOWS_SHUTDOWN_DRAIN_MS`，应同步评估对应的 stop window。
 - Gateway、user-runtime 和 system-runtime 可以放在环境的 load balancing / service discovery 层后面水平扩展。本地 route cache、已加载 isolate 和 owner hint 都是优化，不是 authority。
@@ -110,7 +110,7 @@ Stateful storage：
 - 只将 system-runtime 设为零也会停止 Control/Auth 与 `__system__` Worker execution，因此 admin API、deploy 和发往系统 Worker 的 dispatch 不可用。其他 runtime pool 仍可能继续服务已有 tenant workload；这不等于全平台停机。
 - 除了 Fargate task memory limit，D1 和 DO 的 workerd container 还会设置显式 container memory hard limit。DO 还会给本地 redis-proxy sidecar 保留内存。
 - do-runtime 的 `DO_PREVENT_EVICTION` 默认是 `true`，会让 host actor resident，避免当前 workerd 的 actor eviction 中断在途 hibernatable WebSocket 操作。显式 `false` 会为已经验证的 workload 启用 eviction；它不能替代 container memory hard limit。
-- 所有 Terraform Fargate service 都使用 start-before-stop rolling replacement：`maximum_percent = 200`、`minimum_healthy_percent = 100`。Wire-compatible D1/DO release 可以安全重叠 router task，由 owner lease、generation fence 和 supervisor drain 控制状态交接；wire transition 无法安全重叠时，以 release Changelog 的额外 gate 覆盖该默认策略。scheduler 的重叠由各 dispatch path 的 Redis claim/fence 保护。
+- 所有 Terraform Fargate service 都使用 start-before-stop rolling replacement：`maximum_percent = 200`、`minimum_healthy_percent = 100`。Wire-compatible D1/DO release 可以安全重叠 router task，由 owner lease、generation fence 和 supervisor drain 控制状态交接；wire transition 无法安全重叠时，以 release Changelog 的额外 gate 覆盖该默认策略。Scheduler 的 cron claim 按 slot 隔离，不能对同一 cron 的不同时间投影去重。
 - D1/DO 和 scheduler 继续关闭 Availability Zone rebalancing，避免 ECS 在显式 deployment 之外主动迁移 owner 或 control loop；该设置不会串行化显式 rolling deployment。
 
 ## 安全边界
@@ -128,7 +128,21 @@ Stateful storage：
 - Terraform 默认启用 ECS Container Insights enhanced observability。这属于 AWS 基础设施遥测，提供 cluster、service、task 和 container 级健康与资源指标；它和 WDL 自身的 Prometheus metrics、bounded-label logging contract 是两层东西。
 - Terraform 默认项之外的 CloudWatch/EFK log ingestion 由部署配置决定。
 
+生产和本地 workerd 配置均显式设置 `tracing = ()`，关闭原生 OTLP 导出及其环境变量 fallback；租户日志仍经过 WDL 的结构化日志与授权 tail 管道。自动 OpenTelemetry instrumentation 应排除 WDL workerd container，不要向它们注入 exporter 配置。
+
+原生导出可能包含完整 request URL 和 console 参数，不受 WDL live-tail activation 与过滤规则约束。
+
+这些 container 应保持 `WORKERD_OTEL`、`OTEL_EXPORTER_OTLP_ENDPOINT`、`OTEL_EXPORTER_OTLP_PROTOCOL`、`OTEL_EXPORTER_OTLP_HEADERS` 和 `OTEL_TRACES_SAMPLER_ARG` 未设置。Workerd 在处理显式 `tracing` 之前校验已提供的 telemetry 配置：有效配置会被忽略并产生警告，但非法组合仍可能阻止启动。特别是提供 OTLP endpoint 时，原生 protocol 只接受 `http/protobuf` 或 `http/json`，不支持 `grpc`。设置 endpoint 不会让 WDL deployment 自动启用原生 telemetry；启用仍需单独审查配置。
+
 ## 部署 / Rollout 注意事项
+
+Kubernetes/Compose 上的 Gateway，以及三个平台上的 user-runtime/system-runtime，均设置 `WORKERD_SHUTDOWN_DELAY_MS=10000` 和 40 秒 grace/stop timeout。ECS ALB Gateway 不设置该延迟，使用 `stopTimeout = 20`：[ECS 在 `DEACTIVATING` 阶段注销 ALB target](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-lifecycle-explanation.html)，之后 `STOPPING` 才发送 SIGTERM。
+
+AWS 也明确记录了 [Fargate Spot 终止通知先注销 target、再发送 SIGTERM](https://aws.amazon.com/about-aws/whats-new/2023/02/amazon-elastic-container-service-accuracy-service-load-balancing/)。这一顺序不保证已有连接完成，也不保证中断期间完全没有请求错误。
+
+Kubernetes 将 User/System 的 Redis 代理作为可重启 init sidecar 运行；ECS 和 Compose 保留依赖顺序停机。`redis-proxy` 没有 SIGTERM handler，作为 container PID 1 可能一直等待平台 SIGKILL。Kubernetes 的 40 秒是整个 Pod 的预算上界，不保证优雅退出；每个 ECS proxy 在 workerd 停止后另有 20 秒 stop timeout。改变代理退出行为前，必须先为 DO 的普通 Kubernetes sidecar 建立 workerd 先于代理停止的顺序。D1/DO 保持 supervisor 管理停机，不启用 workerd 延迟。
+
+打开的 WebSocket 可能耗尽整个 grace，stream 完成或 Close frame 送达均不保证。详见 [Kubernetes 版本与停机要求](../../deploy/kubernetes/README.zh.md#版本要求与停机)。
 
 跨 tier protocol 变化使用一套依赖驱动流程，而不是维护永久 service 列表：
 

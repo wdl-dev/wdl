@@ -819,6 +819,21 @@ test("KV list rejects invalid limits before proxy work", withFetchStub(async (/*
   );
 }));
 
+test("KV proxy never follows redirects for reads or writes", withFetchStub(async (/** @type {(stub: any) => void} */ setFetch) => {
+  const { KV, runtimeInfrastructure } = await loadKvBinding();
+  const kv = makeKv(KV);
+  /** @type {RequestInit[]} */
+  const calls = [];
+  setFetch(async (/** @type {URL} */ _url, /** @type {RequestInit} */ init) => {
+    calls.push(init);
+    return Response.redirect("https://unexpected.invalid/kv", 307);
+  });
+  await assert.rejects(() => kv.get("key"), brandedInfrastructureError(runtimeInfrastructure));
+  await assert.rejects(() => kv.put("key", "value"), /unexpected status 307/);
+  await assert.rejects(() => kv.delete("key"), /unexpected status 307/);
+  assert.deepEqual(calls.map((init) => init.redirect), ["manual", "manual", "manual"]);
+}));
+
 test("KV proxy accepts 404 only for scalar get", withFetchStub(async (/** @type {(stub: any) => void} */ setFetch) => {
   const { KV, runtimeInfrastructure } = await loadKvBinding();
   setFetch(async () => new Response(null, { status: 404 }));

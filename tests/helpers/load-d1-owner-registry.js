@@ -193,6 +193,7 @@ const src = applyModuleReplacements(readRepositoryFile("d1-runtime/owner-registr
   [/from "d1-runtime-task-identity";/, `from ${JSON.stringify(taskIdentityUrl)};`],
   [/from "shared-redis";/, `from ${JSON.stringify(redisUrl)};`],
   [/from "shared-env";/, `from ${JSON.stringify(SHARED_ENV_URL)};`],
+  [/from "shared-respond";/, `from ${JSON.stringify(repositoryFileUrl("shared/respond.js"))};`],
   [/from "shared-errors";/, `from ${JSON.stringify(repositoryFileUrl("shared/errors.js"))};`],
   [/from "shared-owner-endpoint";/, `from ${JSON.stringify(repositoryFileUrl("shared/owner-endpoint.js"))};`],
   [/from "shared-owner-lease";/, `from ${JSON.stringify(SHARED_OWNER_LEASE_URL)};`],

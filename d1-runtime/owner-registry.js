@@ -3,6 +3,7 @@ import {
   dbKeyOf,
   slotOf,
 } from "d1-runtime-protocol";
+import { discardResponseBody } from "shared-respond";
 import {
   resolveTaskIdentity,
 } from "d1-runtime-task-identity";
@@ -400,11 +401,13 @@ async function waitForOwnedActorToDrain(env, owner, deadline) {
   try {
     const response = await stub.fetch("http://d1-actor/query", {
       method: "POST",
+      redirect: "manual",
       headers: { "content-type": "application/json" },
       signal: controller.signal,
       body: JSON.stringify({ __control: "wait-until-idle" }),
     });
     if (!response.ok) {
+      void discardResponseBody(response);
       throw new D1ProtocolError(
         503,
         "drain-timeout",

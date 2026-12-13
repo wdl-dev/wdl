@@ -4,6 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import http from "node:http";
+import { MAX_WORKER_COMPATIBILITY_DATE } from "../../shared/workerd-compat-flags.js";
 import { readRepositoryModuleSource } from "../helpers/load-shared-module.js";
 import { composeExec } from "./helpers/compose.js";
 import {
@@ -20,6 +21,16 @@ import {
 
 setupIntegrationSuite();
 
+test("Control's compatibility date ceiling matches the running workerd binary", () => {
+  // A future-date error alone proves nothing about the binary's upper bound.
+  assert.throws(
+    () => composeExec("user-runtime", [
+      "workerd", "test", "-b", "/app/dist/workerd-configs/workerd-maximum-date-test.bin",
+    ]),
+    new RegExp(`server binary is "${RegExp.escape(MAX_WORKER_COMPATIBILITY_DATE)}"`)
+  );
+});
+
 test("native workerd preserves isolate and stream lifetimes", () => {
   const output = composeExec("user-runtime", [
     "workerd", "test", "-b", "/app/dist/workerd-configs/workerd-lifecycle-test.bin",
@@ -33,6 +44,7 @@ const WORKERD_NODE_WORKER = readRepositoryModuleSource("test-workers/workerd-com
 const WORKERD_STDIO_WORKER = readRepositoryModuleSource("test-workers/workerd-compat/src/stdio.js");
 const WORKERD_NODE_IO_WORKER = readRepositoryModuleSource("test-workers/workerd-compat/src/node-io.js");
 const WORKERD_NATIVE_API_WORKER = readRepositoryModuleSource("test-workers/workerd-compat/src/native-apis.js");
+const WORKERD_WEB_API_WORKER = readRepositoryModuleSource("test-workers/workerd-compat/src/web-apis.js");
 const WORKERD_COMPAT_WORKER = readFileSync(
   new URL("../../test-workers/workerd-compat/src/index.js", import.meta.url),
   "utf8"
@@ -87,6 +99,8 @@ const BASE64_PROBE_WORKER = `
  *     startSpanType: string,
  *     setAttributeChained: boolean,
  *     setAttributesChained: boolean,
+ *     arrayAttributesChained: boolean,
+ *     linksChained: boolean,
  *     startSpanPreservesActive: boolean,
  *     updateNameChained: boolean,
  *     setStatusChained: boolean,
@@ -280,10 +294,17 @@ test("bundled workerd native Node boundaries preserve request isolation and key 
     algorithmMismatchRejected: true,
   });
   assert.deepEqual(await readIntegrationJson(await gatewayFetch(ns, "/probe/url"), 200), {
+    pathBytes: [47, 120, 255],
     ascii: "xn--bcher-kva.example",
     unicode: "b\u00fccher.example",
     formatted: "https://b\u00fccher.example:8443/path",
     ipv6: "http://[::1]:8080/path",
+  });
+  assert.deepEqual(await readIntegrationJson(await gatewayFetch(ns, "/probe/values"), 200), {
+    namedChannel: "wdl",
+    symbolPreserved: true,
+    oneByte: [true, true, false],
+    callableServer: true,
   });
   assert.deepEqual(await readIntegrationJson(await gatewayFetch(ns, "/probe/rejection-reentry"), 200), {
     handledEvents: 1,
@@ -350,14 +371,70 @@ test("bundled workerd initializes stdio during a request and reuses it across re
   }
 });
 
-test("bundled workerd Temporal is opt-in at an older compatibility date", async () => {
-  const ns = uniqueNs("workerd-temporal");
+test("bundled workerd web APIs preserve bytes, event delivery and timing details", async () => {
+  const ns = uniqueNs("workerd-web");
+  await deployAndPromote(ns, "probe", {
+    code: WORKERD_WEB_API_WORKER,
+    compatibilityDate: "2026-04-24",
+    compatibilityFlags: ["enable_global_performance_classes"],
+  });
+  /** @type {Array<[string, unknown]>} */
+  const cases = [
+    ["bytes", {
+      brotli: "web-brotli-round-trip", blobEndings: "a\nb\n\r", fileEndings: "a\r\nb",
+      invalidMime: "", invalidGet: "TypeError", originalBody: "retained",
+    }],
+    ["events", { captureCalls: 1, channelValue: { value: 42 }, events: ["first", ""] }],
+    ["websocket", { messages: [[1, 0, 255], "A\u20ac"], buffered: 7, handlers: true }],
+    ["clone", { sourceLength: 0, clone: [1, 0, 255], invalidTransfer: "TypeError" }],
+    ["timing", { detail: { values: [1] }, duration: 12, timeOrigin: 0 }],
+  ];
+  for (const [path, expected] of cases) {
+    assert.deepEqual(await readIntegrationJson(await gatewayFetch(ns, `/probe/${path}`), 200), expected, path);
+  }
+});
+
+test("bundled workerd Ed25519 verification follows the selected compatibility flag", async () => {
+  const ns = uniqueNs("workerd-ed25519");
   for (const enabled of [false, true]) {
-    const name = enabled ? "enabled" : "default";
+    const name = enabled ? "spec" : "legacy";
+    await deployAndPromote(ns, name, {
+      code: WORKERD_WEB_API_WORKER,
+      compatibilityDate: "2026-04-24",
+      compatibilityFlags: enabled ? ["webcrypto_ed25519_spec_verify"] : [],
+    });
+    assert.deepEqual(await readIntegrationJson(await gatewayFetch(ns, `/${name}/crypto`), 200), {
+      verified: true, shortSignature: enabled ? false : "OperationError",
+    });
+  }
+});
+
+test("bundled workerd checks JWK curve metadata only under pedantic_wpt", async () => {
+  const ns = uniqueNs("workerd-jwk");
+  for (const enabled of [false, true]) {
+    const name = enabled ? "strict" : "default";
+    await deployAndPromote(ns, name, {
+      code: WORKERD_WEB_API_WORKER,
+      compatibilityDate: "2026-04-24",
+      compatibilityFlags: enabled ? ["pedantic_wpt"] : [],
+    });
+    assert.deepEqual(await readIntegrationJson(await gatewayFetch(ns, `/${name}/jwk`), 200), {
+      curve: "P-256", mismatch: enabled ? "DataError" : "accepted",
+    });
+  }
+});
+
+test("bundled workerd Temporal follows its flag and compatibility-date default", async () => {
+  const ns = uniqueNs("workerd-temporal");
+  for (const { name, enabled, date, flags } of [
+    { name: "default", enabled: false, date: "2026-04-24", flags: [] },
+    { name: "enabled", enabled: true, date: "2026-04-24", flags: ["temporal"] },
+    { name: "dated", enabled: true, date: "2026-12-01", flags: [] },
+  ]) {
     await deployAndPromote(ns, name, {
       code: WORKERD_NATIVE_API_WORKER,
-      compatibilityDate: "2026-04-24",
-      compatibilityFlags: enabled ? ["temporal"] : [],
+      compatibilityDate: date,
+      compatibilityFlags: flags,
     });
     assert.deepEqual(
       await readIntegrationJson(await gatewayFetch(ns, `/${name}/temporal`), 200),
@@ -373,14 +450,15 @@ test("bundled workerd Temporal is opt-in at an older compatibility date", async 
 
 test("bundled workerd Node version reporting follows its explicit compatibility flag", async () => {
   const ns = uniqueNs("workerd-node-version");
-  for (const { name, flags, version } of [
+  for (const { name, flags, version, date } of [
     { name: "default", flags: [], version: "22.23.4" },
     { name: "node24", flags: ["nodejs_process_version_24"], version: "24.22.2" },
     { name: "node22", flags: ["no_nodejs_process_version_24"], version: "22.23.4" },
+    { name: "dated", flags: [], version: "24.22.2", date: "2026-11-24" },
   ]) {
     await deployAndPromote(ns, name, {
       code: WORKERD_NODE_WORKER,
-      compatibilityDate: "2026-04-24",
+      compatibilityDate: date ?? "2026-04-24",
       compatibilityFlags: ["nodejs_compat", ...flags],
     });
     assert.deepEqual(await readIntegrationJson(await gatewayFetch(ns, `/${name}/version`), 200), {
@@ -476,6 +554,8 @@ test("bundled workerd tenant runtime defaults and execution context APIs", async
       startSpanType: "function",
       setAttributeChained: true,
       setAttributesChained: true,
+      arrayAttributesChained: true,
+      linksChained: true,
       startSpanPreservesActive: true,
       updateNameChained: true,
       setStatusChained: true,
@@ -628,6 +708,7 @@ test("bundled workerd modern WebCrypto algorithms remain opt-in", async () => {
     enabled: true,
     sharedKeyMatches: true,
     signatureVerified: true,
+    xofBytes: [32, 32],
   });
 });
 
@@ -752,14 +833,17 @@ test("bundled workerd Wasm string-constant builtins remain opt-in", async () => 
 //       (call 2 (local.get 0))) (global.get 0))))
 const WASM_COMPACT_IMPORTS_B64 = "AGFzbQEAAAABBgFgAX8BfwIaAgFhAH8CAWYAAAFnA38AAWIAfgAAAgF4AXkDAgEABwcBA3J1bgADChUBEwAgABAAIAAQAWogABACaiMAags=";
 
-test("Wasm source URLs preserve named modules only with the opt-in", async () => {
+test("Wasm source URLs follow explicit flags and the date default", async () => {
   const ns = uniqueNs("workerd-wasm-url");
-  for (const enabled of [false, true]) {
-    const name = enabled ? "named" : "default";
+  for (const { name, enabled, date, flags } of [
+    { name: "default", enabled: false, date: "2026-04-24", flags: [] },
+    { name: "named", enabled: true, date: "2026-04-24", flags: ["wasm_source_url_support"] },
+    { name: "dated", enabled: true, date: "2026-12-01", flags: [] },
+  ]) {
     await deployAndPromote(ns, name, {
       mainModule: "worker.js",
-      compatibilityDate: "2026-04-24",
-      compatibilityFlags: enabled ? ["wasm_source_url_support"] : [],
+      compatibilityDate: date,
+      compatibilityFlags: flags,
       modules: {
         "worker.js": `
           import module from "./lib/compact.wasm";
@@ -820,6 +904,7 @@ test("bundled workerd Node filesystem respects views, creation flags and replace
   const ns = uniqueNs("workerd-fs");
   await deployAndPromote(ns, "probe", { code: WORKERD_NODE_IO_WORKER, compatibilityDate: "2026-09-15" });
   const result = await readIntegrationJson(await gatewayFetch(ns, "/probe/fs"), 200);
+  assert.deepEqual(result.fileHandle, { contents: "abcdef", size: 0, removed: true });
   assert.deepEqual(result.views, ["sync", "callback", "promise"].map((mode) => ({
     mode, input: "ABC", output: "...BC...", stored: "BC23456789",
     readBounds: mode === "callback" ? "ERR_INVALID_ARG_VALUE" : "ERR_OUT_OF_RANGE",
@@ -848,6 +933,7 @@ test("bundled workerd Node and Web streams settle through success, failure and c
   await deployAndPromote(ns, "probe", { code: WORKERD_NODE_IO_WORKER, compatibilityDate: "2026-09-15" });
   assert.deepEqual(await readIntegrationJson(await gatewayFetch(ns, "/probe/streams"), 200), {
     piped: "onetwo", batched: ["first", "second"], composed: "COMPOSE",
+    bytes: [0, 255], plainArray: true,
   });
   assert.deepEqual(await readIntegrationJson(await gatewayFetch(ns, "/probe/stream-failures"), 200), {
     destinationError: "probe sink failed", cancelled: true,
@@ -881,8 +967,8 @@ test("bundled workerd buffer transcoding preserves views and validates encodings
     roundtrip: "A\u00e9\u754c\ud83d\ude00",
     latin1: "41c3a9",
     source: "A\u00e9\u754c\ud83d\ude00",
-    invalidEncoding: "Error",
-    oddUtf16: "Error",
+    invalidEncoding: "U_ILLEGAL_ARGUMENT_ERROR",
+    oddUtf16: "U_INVALID_CHAR_FOUND",
   });
 });
 

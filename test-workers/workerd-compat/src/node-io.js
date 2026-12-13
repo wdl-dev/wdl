@@ -1,10 +1,11 @@
 import * as fs from "node:fs";
-import { open } from "node:fs/promises";
+import { appendFile, mkdtempDisposable, open, readFile, writeFile } from "node:fs/promises";
 import { Buffer, transcode } from "node:buffer";
 import { constants, createBrotliCompress, gzipSync, gunzipSync, zstdCompressSync, zstdDecompressSync } from "node:zlib";
 import { throws } from "node:assert";
 import { promisify } from "node:util";
 import { Readable, Writable, PassThrough, compose } from "node:stream";
+import { bytes } from "node:stream/consumers";
 import { finished, pipeline } from "node:stream/promises";
 import { createServer, get } from "node:http";
 import { connect } from "node:net";
@@ -17,6 +18,34 @@ async function errorCode(callback) {
   } catch (error) {
     return error.code ?? error.name;
   }
+}
+
+async function fileHandleProbe() {
+  const directory = await mkdtempDisposable("/tmp/wdl-handle-");
+  const path = directory.path + "/file";
+  let contents;
+  let size;
+  try {
+    const handle = await open(path, "w+");
+    try {
+      await writeFile(handle, "ab");
+      await handle.write(Buffer.from("cd"), 0, 2, -1);
+      await appendFile(handle, "ef");
+    } finally {
+      await handle.close();
+    }
+    const reader = await open(path, "r+");
+    try {
+      contents = await readFile(reader, "utf8");
+      await reader.truncate(-1);
+      size = (await reader.stat()).size;
+    } finally {
+      await reader.close();
+    }
+  } finally {
+    await directory[Symbol.asyncDispose]();
+  }
+  return { contents, size, removed: !fs.existsSync(directory.path) };
 }
 
 async function filesystemProbe() {
@@ -113,6 +142,7 @@ async function filesystemProbe() {
     fs.writeFileSync(source, "must not replace");
     const exclusiveCode = await errorCode(() => fs.copyFileSync(source, path, fs.constants.COPYFILE_EXCL));
     return { views, truncation, missing, missingParent, parentCreated, writeStreams,
+      fileHandle: await fileHandleProbe(),
       replacement: { renameCode, renameValue, sourceRemains, copyCode, copyValue,
         exclusiveCode, afterExclusive: fs.readFileSync(path, "utf8") } };
   } finally {
@@ -157,7 +187,9 @@ async function streamsProbe() {
     return Buffer.concat(chunks).toString();
   })();
   composed.end("compose");
-  return { piped: piped.join(""), batched, composed: await collected };
+  const consumed = await bytes(new Blob([Uint8Array.of(0, 255)]).stream());
+  return { piped: piped.join(""), batched, composed: await collected,
+    bytes: [...consumed], plainArray: consumed.constructor === Uint8Array };
 }
 
 async function transcodeProbe() {

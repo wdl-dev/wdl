@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { nextFireMs, slotMsFor } from "../../shared/cron-time.js";
+import { nextFireMs, parseCron, slotMsFor } from "../../shared/cron-time.js";
 import { readRepositoryJson } from "../helpers/load-shared-module.js";
 
 const cronParityCases = readRepositoryJson("tests/fixtures/cron-parity.json");
@@ -14,7 +14,8 @@ test("cron parity fixture is valid", () => {
     assert.equal(typeof entry.cron, "string", `${entry.id}: entry.cron must be a string`);
     assert.equal(typeof entry.timezone, "string", `${entry.id}: entry.timezone must be a string`);
     assert.equal(typeof entry.afterMs, "number", `${entry.id}: entry.afterMs must be a number`);
-    assert.equal(typeof entry.nextMs, "number", `${entry.id}: entry.nextMs must be a number`);
+    assert.ok(entry.nextMs === null || Number.isSafeInteger(entry.nextMs),
+      `${entry.id}: entry.nextMs must be an integer or null for rejected syntax`);
   }
 });
 
@@ -58,6 +59,10 @@ test("nextFireMs: rejects date-like fields before croner one-shot parsing", () =
 
 test("nextFireMs: matches shared JS/Rust parity fixture", () => {
   for (const entry of cronParityCases) {
+    if (entry.nextMs === null) {
+      assert.throws(() => parseCron(entry.cron, entry.timezone), entry.id);
+      continue;
+    }
     assert.equal(
       nextFireMs(entry.cron, entry.timezone, entry.afterMs),
       entry.nextMs,

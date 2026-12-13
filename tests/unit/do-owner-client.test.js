@@ -79,6 +79,7 @@ test("DO owner client forwards invoke requests with owner fence and hop headers"
   assert.equal(DO_OWNER_CLIENT_TEST_STATE.fetches.length, 1);
   const call = DO_OWNER_CLIENT_TEST_STATE.fetches[0];
   assert.equal(call.url, "http://do-runtime-b:8788/internal/do/storage/delete");
+  assert.equal(call.init.redirect, "manual");
   assert.equal(new Headers(call.init.headers).get("x-request-id"), "req-1");
   assert.equal(new Headers(call.init.headers).get(DO_FORWARD_HEADERS.forwarded), null);
   assert.equal(new Headers(call.init.headers).get(DO_FORWARD_HEADERS.hopCount), "2");
@@ -174,6 +175,7 @@ test("DO owner client forwards WebSocket connect requests with owner headers", a
   assert.equal(DO_OWNER_CLIENT_TEST_STATE.fetches.length, 1);
   const call = DO_OWNER_CLIENT_TEST_STATE.fetches[0];
   assert.equal(call.url, "http://do-runtime-b:8788/internal/do/connect");
+  assert.equal(call.init.redirect, "manual");
   assert.equal(call.init.headers.get("x-request-id"), "req-4");
   assert.equal(call.init.headers.get(DO_FORWARD_HEADERS.forwarded), null);
   assert.equal(call.init.headers.get(DO_FORWARD_HEADERS.hopCount), "1");

@@ -3,6 +3,7 @@ import { utf8ByteLength } from "shared-utf8";
 export const AI_WS_FRAME_MAX_BYTES = 1024 * 1024;
 export const AI_WS_MAX_JSON_DEPTH = 128;
 export const AI_WS_MAX_BYTES = 64 * 1024 * 1024;
+const AI_WS_MAX_OUTGOING_BYTES = 32 * 1024 * 1024;
 // Preserve a terminal protocol close that workerd dispatches after ErrorEvent.
 const AI_WS_ERROR_CLOSE_GRACE_MS = 100;
 
@@ -351,6 +352,7 @@ export function createAiWebSocketBridge(options) {
         finish(1009, "AI websocket frame too large", "frame_limit");
         return;
       }
+      let outgoingFrame = frame;
       if (direction === "client") {
         if (frame.kind === "binary" && !model.binaryFrames) {
           finish(1003, "AI model does not support binary frames", "unsupported_frame");
@@ -364,12 +366,12 @@ export function createAiWebSocketBridge(options) {
           finish(1009, "AI websocket frame too large", "frame_limit");
           return;
         }
-        clientBytes += Math.max(frame.bytes, forwardedFrame.bytes);
+        outgoingFrame = forwardedFrame;
+        clientBytes += Math.max(frame.bytes, outgoingFrame.bytes);
         if (clientBytes > AI_WS_MAX_BYTES) {
           finish(1009, "AI websocket byte limit", "byte_limit");
           return;
         }
-        target.send(forwardedFrame.data);
       } else {
         providerBytes += frame.bytes;
         if (providerBytes > AI_WS_MAX_BYTES) {
@@ -380,9 +382,13 @@ export function createAiWebSocketBridge(options) {
           finish(1003, "AI model does not support binary frames", "unsupported_frame");
           return;
         }
-        target.send(frame.data);
-        resetIdle();
       }
+      if (target.bufferedAmount + outgoingFrame.bytes > AI_WS_MAX_OUTGOING_BYTES) {
+        finish(1013, "AI websocket send buffer full", "outgoing_buffer_overflow");
+        return;
+      }
+      target.send(outgoingFrame.data);
+      if (direction === "provider") resetIdle();
     } catch {
       finish(1008, "AI websocket frame rejected", "frame_error");
     }

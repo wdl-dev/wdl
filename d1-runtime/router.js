@@ -18,7 +18,9 @@ import {
 } from "shared-observability";
 import {
   createD1QueryDeadline,
+  d1ResultUnknownPayload,
 } from "shared-d1-timeout";
+import { discardRedirectResponse } from "shared-respond";
 import {
   d1QuerySuccessHeaders,
   D1_FORWARD_HEADERS,
@@ -447,10 +449,14 @@ export async function routeQueryToOwner(
   try {
     const response = await stub.fetch("http://d1-actor/query", {
       method: "POST",
+      redirect: "manual",
       headers: { "content-type": D1_ACTOR_QUERY_CONTENT_TYPE },
       signal: deadline.signal,
       body: encodeD1ActorQueryRequest(query, owner),
     });
+    if (discardRedirectResponse(response)) {
+      throw new D1ProtocolError(503, "result-unknown", d1ResultUnknownPayload().message);
+    }
     return withOwnerHeaders(response, owner);
   } finally {
     deadline.clear();

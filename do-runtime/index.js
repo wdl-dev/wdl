@@ -339,6 +339,7 @@ async function dispatchConnect(env, invoke, request, requestId = null, hopCount 
   headers.set(DO_OWNER_HEADERS.generation, String(owner.generation));
   const response = await recordDoWebSocketUpgrade(() => stub.fetch("https://do-runtime.internal/connect", {
     method: request.method,
+    redirect: "manual",
     headers,
   }));
   return withOwnerHintHeaders(response, owner);

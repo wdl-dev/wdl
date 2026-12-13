@@ -59,6 +59,31 @@ export class Room extends DurableObject {
     return undefined;
   }
 
+  closeSqlCursor() {
+    const sql = this.ctx.storage.sql;
+    const results = [];
+    for (const dispose of [false, true]) {
+      sql.exec("CREATE TABLE close_probe (id INTEGER)");
+      sql.exec("INSERT INTO close_probe VALUES (1), (2), (3)");
+      const cursor = sql.exec("SELECT id FROM close_probe ORDER BY id");
+      const first = cursor.next().value.id;
+      let heldLock = false;
+      try {
+        sql.exec("DROP TABLE close_probe");
+      } catch (error) {
+        heldLock = error.message.includes("SQLITE_LOCKED");
+      } finally {
+        if (dispose) cursor[Symbol.dispose]();
+        else cursor.close();
+      }
+      sql.exec("DROP TABLE close_probe");
+      const remaining = cursor.toArray().length;
+      cursor.close();
+      results.push({ first, heldLock, remaining });
+    }
+    return results;
+  }
+
   async forwardMessage(targetName, text) {
     const target = this.env.ROOM.get(this.env.ROOM.idFromName(targetName));
     return {
@@ -124,6 +149,9 @@ export default {
     }
     if (url.pathname === "/sqlite-value-limit") {
       return Response.json(await stub.sqliteValueLimit());
+    }
+    if (url.pathname === "/sql-cursor-close") {
+      return Response.json(await stub.closeSqlCursor());
     }
     if (url.pathname === "/undefined") {
       const result = await stub.returnUndefined();

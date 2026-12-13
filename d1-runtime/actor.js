@@ -44,7 +44,7 @@ const SCHEMA_MUTATION_SQL_RE = /\b(?:create|drop|alter|reindex|vacuum|attach|det
  * @typedef {{ sql: string, params: unknown[] }} D1Statement
  * @typedef {{ namespace?: string, databaseId?: string, dbKey: string, slot?: string | number, taskId: string, endpoint: string, generation: number, leaseExpiresAt?: number }} D1Owner
  * @typedef {{ type: string, name: string }} D1Ddl
- * @typedef {{ columnNames?: string[], raw(): Iterable<unknown[]>, rowsWritten?: number, rowsRead?: number, toArray(): Array<Record<string, unknown>> }} D1Cursor
+ * @typedef {{ columnNames?: string[], raw(): Iterable<unknown[]>, close(): void, rowsWritten?: number, rowsRead?: number, toArray(): Array<Record<string, unknown>> }} D1Cursor
  * @typedef {{ exec(sql: string, ...params: unknown[]): D1Cursor, databaseSize: number }} D1Sql
  * @typedef {{ storage: { sql: D1Sql, transactionSync(callback: () => unknown): unknown } }} D1ActorState
  * @typedef {Record<string, unknown>} D1RuntimeEnv
@@ -367,7 +367,7 @@ export class D1DatabaseActor extends DurableObject {
     for (const statement of statements) {
       const ddl = parseIdempotentSchemaDdl(statement.sql);
       const existedBefore = ddl ? this.schemaObjectExists(ddl, leaseGuard) : null;
-      this.checkedSqlExec(statement.sql, statement.params, leaseGuard);
+      this.checkedSqlExec(statement.sql, statement.params, leaseGuard).close();
       const statementChanged = this.statementChangedDb(statement.sql, 0, ddl, existedBefore);
       changedDb ||= statementChanged;
     }
@@ -463,13 +463,19 @@ export class D1DatabaseActor extends DurableObject {
     const existedBefore = ddl ? this.schemaObjectExists(ddl, leaseGuard) : null;
 
     const cursor = this.checkedSqlExec(statement.sql, statement.params, leaseGuard);
-    const results = resultFromCursor(
-      cursor,
-      resultsFormat,
-      maxResultRows(this.env),
-      maxResultBytes(this.env),
-      resultBudget
-    );
+    let results;
+    try {
+      results = resultFromCursor(
+        cursor,
+        resultsFormat,
+        maxResultRows(this.env),
+        maxResultBytes(this.env),
+        resultBudget
+      );
+    } finally {
+      // NONE and rejected results may leave a query partially consumed.
+      cursor.close();
+    }
 
     const changes = cursor.rowsWritten || 0;
     const lastRowId = changes > 0

@@ -669,13 +669,21 @@ test("DO invoke envelope uses captured typed-array getters", async () => {
             return new ArrayBuffer(0);
           },
         },
-        () => fetchInvokeInit({
-          ns: "tenant",
-          worker: "chat",
-          version: "v1",
-          doStorageId: "do_0123456789abcdef0123456789abcdef",
-          className: "Room",
-        }, "room-a", request, null)
+        () => {
+          // Prove the replacements are active without depending on Node's own
+          // Request implementation reading overridable typed-array properties.
+          const probe = new Uint8Array(1);
+          assert.equal(probe.length, 0);
+          assert.equal(probe.byteLength, 0);
+          assert.equal(probe.buffer.byteLength, 0);
+          return fetchInvokeInit({
+            ns: "tenant",
+            worker: "chat",
+            version: "v1",
+            doStorageId: "do_0123456789abcdef0123456789abcdef",
+            className: "Room",
+          }, "room-a", request, null);
+        }
       )
     )
   );

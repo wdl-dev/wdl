@@ -2,6 +2,7 @@ import {
   d1BackendUnavailablePayload,
   createD1QueryDeadline,
   d1QueryTimeoutPayload,
+  d1ResultUnknownPayload,
   isD1QueryTimeoutError,
 } from "shared-d1-timeout";
 import { decodeD1TransportForJson } from "shared-d1-transport";
@@ -14,7 +15,7 @@ import {
   decodeD1QueryResponse,
   encodeD1QueryRequest,
 } from "shared-d1-query-wire";
-import { contentTypeEssence, sanitizeJsonErrorDetails } from "shared-respond";
+import { contentTypeEssence, discardRedirectResponse, sanitizeJsonErrorDetails } from "shared-respond";
 import { withInternalAuth } from "shared-internal-auth";
 import { validOwnerEndpointForService } from "shared-owner-endpoint";
 
@@ -57,6 +58,7 @@ export async function d1RuntimeQuery(env, ns, databaseId, mode, statements, requ
   try {
     res = await env.D1_BACKEND.fetch("http://d1-runtime/internal/d1/query", {
       method: "POST",
+      redirect: "manual",
       headers: withInternalAuth(headers, env),
       signal: deadline.signal,
       body: encodeD1QueryRequest({
@@ -72,6 +74,9 @@ export async function d1RuntimeQuery(env, ns, databaseId, mode, statements, requ
     return { ok: false, status: body.error === "timeout" ? 504 : 503, body };
   } finally {
     deadline.clear();
+  }
+  if (discardRedirectResponse(res)) {
+    return { ok: false, status: 503, body: d1ResultUnknownPayload(), owner: null };
   }
   let body;
   let validResponse = true;
@@ -153,6 +158,7 @@ export async function d1RuntimeReleaseOwner(env, ns, databaseId, owner, requestI
     // any d1-runtime router.
     const res = await fetch(`http://${owner.endpoint}/internal/d1/rebalance`, {
       method: "POST",
+      redirect: "manual",
       headers: withInternalAuth(headers, env),
       signal: deadline.signal,
       body: JSON.stringify({
@@ -160,6 +166,9 @@ export async function d1RuntimeReleaseOwner(env, ns, databaseId, owner, requestI
         target: null,
       }),
     });
+    if (discardRedirectResponse(res)) {
+      return { ok: false, status: 503, body: d1ResultUnknownPayload() };
+    }
     const text = await res.text();
     let body;
     try {
@@ -197,10 +206,19 @@ export async function d1RuntimeProbeOwner(env, ns, databaseId, requestId = null)
       `http://d1-runtime/internal/d1/probe?dbKey=${encodeURIComponent(dbKey)}`,
       {
         method: "GET",
+        redirect: "manual",
         headers: withInternalAuth(headers, env),
         signal: deadline.signal,
       }
     );
+    if (discardRedirectResponse(res)) {
+      return {
+        ok: false,
+        status: 502,
+        body: { error: "invalid_d1_runtime_probe_response", message: "unexpected D1 probe redirect" },
+        owner: null,
+      };
+    }
     const text = await res.text();
     let body;
     try {

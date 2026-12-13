@@ -80,7 +80,7 @@
 | `shared/ai-contract.js` | Control、各 runtime tier 的 AI host binding 与跨语言 contract tests 共用的 AI provider record、model descriptor、revision、provider kind、protocol、capability 和 DB 0 key canonical contract。 |
 | `shared/ai-runtime-config.js` | Process-local AI runtime pool 与 deadline 的 canonical 默认值、hard maximum 和 normalization。 |
 | `shared/worker-contract.js` | Worker version grammar，以及 worker、route-plane、lifecycle、DO owner/session-policy keys 和 projection、route/session-policy notification channels 与内部 WebSocket backend-reconnect policy。 |
-| `shared/workerd-compat-flags.js` | 上游 workerd experimental enable flags 的 pinned mirror，以及 WDL-owned dynamic-worker 日期、unsupported-flag 和 error-serialization policy。 |
+| `shared/workerd-compat-flags.js` | 锁定的上游 workerd 最大日期和 experimental enable flags，以及 WDL 的 dynamic-worker 日期、unsupported-flag 和 error-serialization 策略。 |
 | `shared/queue-keys.js` | Control、integration helper 和 cross-tier key-shape check 使用的 Queue key builder；persisted-key parsing 由 `rust/common/src/queue_keys.rs` 拥有。 |
 | `shared/route-projection.js` | Control writer、delete check 和 gateway reader 共用的紧凑 pattern-route projection encoding。 |
 | `shared/d1-*.js`、`shared/sql-splitter.js` | Runtime、d1-runtime、control 和 tests 共用的 D1 parameter、data-field、transport、timeout、query-wire/forwarding/owner-hint/result-header 与 ownership-code contract，以及 SQL splitting utilities。 |
@@ -95,6 +95,7 @@
 | `shared/env.js` | Cross-process runtime configuration reader 共用的 empty/nullish env fallback primitive 和有界 canonical 正十进制解析。 |
 | `shared/worker-id.js` | Gateway、runtime、DO runtime 和 tests 共用的 `x-worker-id` formatting、parsing 和 runtime-load identity grammar。 |
 | `shared/cron-time.js` | Control 侧 cron parsing 和 slot-alignment helpers；scheduler advancement 使用 Rust `croner`。 |
+| `shared/cron-timezones.js` | 从 Scheduler 内置 Jiff 数据库生成的 Control 时区名称集合。 |
 | `shared/vendor/` | `npm run build:vendor` 重新生成的预打包第三方依赖。 |
 | `types/workerd-embedded.d.ts` | workerd-embedded module specifier 的 ambient TypeScript declarations，例如 embedded runtime bundle 使用的 `*-source` aliases。 |
 | `types/workerd-node-compat.d.ts`、`types/workerd-node-modules.d.ts` | workerd 产品代码实际使用的 Node-compatible globals 和 imported Node module surface 的窄类型边界。 |

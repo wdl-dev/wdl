@@ -124,6 +124,10 @@ function websocket(request, url, credentialGeneration) {
   const server = pair[1];
   server.binaryType = "arraybuffer";
   server.accept();
+  if (url.pathname === "/v1/realtime" && url.searchParams.get("model") === "grok-test-backlog") {
+    const frame = new ArrayBuffer(1024 * 1024);
+    for (let index = 0; index < 48; index += 1) server.send(frame);
+  }
   server.addEventListener("message", (event) => {
     if (typeof event.data !== "string") {
       server.send(event.data);

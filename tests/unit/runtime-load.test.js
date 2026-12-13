@@ -16,7 +16,7 @@ import { makeRecordingFetch, withMockedFetch } from "../helpers/mock-fetch.js";
 import { OBSERVABILITY_NOOP_URL } from "../helpers/mocks/observability.js";
 import { sharedRedisStubUrl } from "../helpers/mocks/fake-redis.js";
 import { assertJsonResponse } from "../helpers/response-json.js";
-import { runtimeProxyBindingStubUrl, sharedInternalAuthUrl } from "../helpers/runtime-proxy-stub.js";
+import { runtimeProxyBindingStubUrl } from "../helpers/runtime-proxy-stub.js";
 import {
   STUB_RUNTIME_INJECTION_SOURCES,
   realRuntimeInjectionSources,
@@ -27,7 +27,6 @@ import { makeTempDir, removeTempDir, withTempDir } from "../helpers/temp-dir.js"
 
 const SHARED_NS_PATTERN_URL = repositoryFileUrl("shared/ns-pattern.js");
 const SHARED_WORKER_ID_URL = repositoryFileUrl("shared/worker-id.js");
-const SHARED_INTERNAL_AUTH_URL = sharedInternalAuthUrl();
 const SHARED_RESPOND_URL = repositoryFileUrl("shared/respond.js");
 const SHARED_SECRET_ENVELOPE_URL = repositoryFileUrl("shared/secret-envelope.js");
 const WORKER_CONTRACT_URL = repositoryFileUrl("shared/worker-contract.js");
@@ -80,7 +79,6 @@ const src = readRepositoryModuleSource("runtime/load.js", [
     "shared-observability": OBSERVABILITY_NOOP_URL,
     "shared-ns-pattern": SHARED_NS_PATTERN_URL,
     "shared-worker-id": SHARED_WORKER_ID_URL,
-    "shared-internal-auth": SHARED_INTERNAL_AUTH_URL,
     "shared-respond": SHARED_RESPOND_URL,
     "runtime-bindings-proxy": runtimeProxyBindingStubUrl(),
   }),
@@ -1584,6 +1582,30 @@ test("createLoaderCallback: rejects runtime load responses with the wrong conten
       assert.equal(calls, 3);
     }
   );
+});
+
+test("createLoaderCallback rejects all proxy 3xx without reading the body or retrying", async () => {
+  const env = { REDIS_PROXY_URL: "http://redis-proxy.local", WDL_INTERNAL_AUTH_TOKEN: "test-internal-auth-token" };
+  for (const status of [300, 301, 302, 303, 304, 305, 307, 308, 399]) {
+    let calls = 0;
+    let cancelled = false;
+    const body = status === 304 ? null : new ReadableStream({
+      cancel() { cancelled = true; },
+    });
+    await withMockedFetch(async (_url, init) => {
+      calls++;
+      assert.equal(init?.redirect, "manual");
+      assert.equal(new Headers(init.headers).get("x-wdl-internal-auth"), env.WDL_INTERNAL_AUTH_TOKEN);
+      return new Response(body, { status, headers: { location: "https://unexpected.invalid/private" } });
+    }, async () => {
+      const load = createLoaderCallback({
+        requestId: "rid-1", env, ctx: makeCtx(), ns: "demo", worker: "app", version: "v1", workerId: "demo:app:v1",
+      });
+      await assert.rejects(load(), { message: `Redis proxy returned unexpected status ${status}` });
+    });
+    assert.equal(calls, 1);
+    assert.equal(cancelled, body !== null);
+  }
 });
 
 test("createLoaderCallback: aborts hung redis proxy runtime load requests", async () => {

@@ -80,13 +80,17 @@ R2 和 ASSETS 生命周期语义故意不同。ASSETS 是 deploy artifact，vers
 
 Service binding 在 caller deploy 时冻结。Control 解析 target namespace、worker、version 和 entrypoint，存入 caller metadata，runtime 第一次使用时加载该精确 target version。之后 target promote 不会移动已有 caller；caller redeploy 才是 refresh 边界。这种 version pinning 让 rollback 和 version delete referrer check 都是确定的。Runtime 会在 materialize binding 前用 canonical positive JavaScript-safe-integer grammar 重新校验 persisted pinned version。
 
+Service RPC 按每个接收方的 compatibility flags 反序列化 `Request`。Static user/system/do-runtime 宿主启用 `fetch_redirect_error`，以原样转发 `redirect: "error"` 参数和返回值。每个租户接收方都需要独立地通过 flag 或 compatibility date 启用该行为（`2026-12-22` 起默认启用，除非显式关闭）。既有 `follow` 和 `manual` Request 行为不变。
+
 Cross-namespace service binding 要求 target 为被绑定的 entrypoint 声明 `[[exports]]` entry；default export 也要声明 `entrypoint = "default"`。该 entry 的 `allowed_callers` 控制 cross-namespace 访问；`["*"]` 对所有 namespace 开放，空数组则关闭 cross-namespace caller。没有 `[[exports]]` 的 target 只向 same-namespace caller 暴露 default entrypoint。Same-namespace caller 绕过 ACL，但 target 一旦声明 `[[exports]]`，仍受 strict entrypoint visibility 约束。ACL 变化是 deploy-time，不是 call-time；既有 caller 会保持 pin，直到 redeploy。
 
 Platform binding 是 WDL-specific、指向 platform-tier namespace（例如 `__platform__`）的 service binding。Caller 声明 `[[platform_bindings]]`；control 根据 active `[[exports]] as = "..."` entries 解析 `SCREAMING_SNAKE_CASE` symbol，冻结 target，并只从 caller 转发 target 声明的 `required_caller_secrets`。Raw `[[services]] ns = <platform-tier-ns>` 会被拒绝，gateway 也会在 Redis lookup 前拒绝 platform-tier namespace 的 public traffic。
 
 ## Redis / Storage 合同
 
-Runtime 通过 `redis-proxy` 从 DB 0 读取不可变 bundle 和 metadata。Data-plane binding 使用各自的 storage：
+Runtime 通过 `redis-proxy` 从 DB 0 读取不可变 bundle 和 metadata。Runtime 和 DO 加载器、KV、Queue、AI resolver 及实时日志转发只向配置的代理发送带内部认证的请求。它们使用 `redirect: "manual"`，即使没有 `Location` 也拒绝所有 3xx，在解码前丢弃响应体。加载器和 AI resolver 不会重试此类协议错误。KV 读取将其归为基础设施故障，写入和发送失败后不重放，日志转发仍为 best-effort。租户 fetch 和 Service Binding 的重定向策略不受影响。
+
+存储与 binding 合同：
 
 - 每个 redis-proxy 在 control 逻辑 pool 和 data 逻辑 pool 中各保留两个物理 connection manager，并按 operation 轮询选择一个 manager。拆分部署通常把两者分别映射到 DB 0 和 DB 1；未设置 `DATA_REDIS_URL` 时，data pool 会复用 `REDIS_URL` 的 endpoint 与数据库。单条 command、transaction、Lua invocation 或 packed pipeline 不会跨 manager；第二条连接用于限制小请求排在大型有序 Redis reply 后面的队头阻塞。
 - DB 0 中的 secret hash value 是 envelope ciphertext。redis-proxy 在 runtime-load 时解密；provider 配置或 envelope 校验失败时 fail closed。
@@ -129,7 +133,7 @@ Runtime 可以把 Redis bundle metadata 视为 control-authored，但 materializ
 
 Workflow replay 输出 retained、active、detached、在途 read bytes，以及总 working-set 和进程级 high-water gauges。64 MiB working-set 预算覆盖 retained/detached serialized record 与 replay response reservation，不是 RSS 测量；容量不足沿现有 retryable dispatch failure 路径处理。指标名与视图重叠规则见 [Workflow 可观测性](workflows.zh.md#可观测性)。
 
-Runtime 为 loading、binding operation、AI pool state、`redis-proxy` call、workflow replay cache、loader eviction 和 dispatch envelope 输出日志/metrics。Tail worker 总是为 console/exception capture 输出结构化 stdout；只有匹配的 active tail session 存在时才转发到 `wdl tail`。该 buffered tail pipeline 不导出 tracing span；WDL 没有 streaming-tail span sink。`tail_worker_user_spans` 已废弃，启用它也不会提供该 sink。
+Runtime 为 loading、binding operation、AI pool state、`redis-proxy` call、workflow replay cache、loader eviction 和 dispatch envelope 输出日志/metrics。Tail worker 总是为 console/exception capture 输出结构化 stdout；只有匹配的 active tail session 存在时才转发到 `wdl tail`。该 buffered tail pipeline 不导出 tracing span；WDL 未配置 streaming-tail span sink，并通过 `tracing = ()` 显式关闭原生 OTLP exporter。为 container 启用自动 instrumentation 前应先阅读 [telemetry 环境变量合同](infra.zh.md#可观测性)。`tail_worker_user_spans` 已废弃，启用它也不会提供该 sink。
 
 Bundled workerd 实现中原生 per-call JSRPC tracing 已启用，但这不会把 buffered tail pipeline 变成 span exporter。
 

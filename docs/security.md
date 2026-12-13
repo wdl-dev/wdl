@@ -156,6 +156,10 @@ and automatic redirects. Internal-auth headers must travel directly to the confi
 private endpoint, not through an operator-shell or container `HTTP_PROXY`/`ALL_PROXY`
 value or a response-selected redirect target.
 
+Workerd's Redis proxy and D1 clients use manual redirect handling to keep
+authenticated requests on their original destinations. They reject 3xx responses
+without trusting the body or disclosing the redirect target in the error.
+
 Do not expose these endpoints through gateway or an internet-facing load balancer.
 The shared internal token authenticates in-tree platform callers on the private mesh; it
 does not authorize arbitrary external callers. If a new caller is outside the trusted

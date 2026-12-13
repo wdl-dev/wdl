@@ -9,7 +9,7 @@ use crate::{
 use super::reference::{
     CRON_WORKER_KEY_SCAN_PATTERN, CronEntry, cron_meta_version, parse_cron_worker_key, ref_for,
 };
-use super::slot::{next_fire_ms, slot_expire_at, slot_key, slot_ms_for};
+use super::slot::{CronSchedule, slot_expire_at, slot_key, slot_ms_for};
 
 const CRON_WORKER_INDEX_KEY: &str = "cron:index:workers";
 const CRON_WORKER_INDEX_BACKFILLED_KEY: &str = "cron:index:workers:backfilled";
@@ -165,7 +165,9 @@ pub(crate) async fn sweep(state: AppState) -> SchedulerResult<()> {
                         continue;
                     }
                 };
-                let next_ms = match next_fire_ms(&entry.cron, &entry.timezone, now) {
+                let next_ms = match CronSchedule::parse(&entry.cron, &entry.timezone)
+                    .and_then(|schedule| schedule.next_fire_ms(now))
+                {
                     Ok(ms) => ms,
                     Err(err) => {
                         skipped += 1;

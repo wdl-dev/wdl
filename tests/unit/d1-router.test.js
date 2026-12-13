@@ -7,6 +7,7 @@ import {
   moduleDataUrl,
   readRepositoryFile,
   repositoryFileUrl,
+  sharedModuleDataUrl,
 } from "../helpers/load-shared-module.js";
 import { sharedOwnerForwarderUrl } from "../helpers/load-owner-harness.js";
 import { parseJsonObjectRequestBody } from "../helpers/request-body.js";
@@ -16,11 +17,7 @@ import { assertJsonResponse, readJsonResponse } from "../helpers/response-json.j
 const taskIdentityUrl = moduleDataUrl(`
 export async function resolveTaskIdentity() { return { taskId: "task-a", endpoint: "d1-runtime-a:8787" }; }
 `);
-const timeoutUrl = moduleDataUrl(`
-export function createD1QueryDeadline() {
-  return { signal: new AbortController().signal, clear() {} };
-}
-`);
+const timeoutUrl = sharedModuleDataUrl("shared/d1-timeout.js");
 const ownerRegistryUrl = moduleDataUrl(`
 export async function ownerLeaseExpiredByRedisTime(_env, owner) {
   return /** @type {any} */ (globalThis).__d1RouterLeaseExpired?.(owner) ?? false;
@@ -144,6 +141,7 @@ function routerModuleSource(readCacheModuleUrl, tag) {
     [/from "d1-runtime-task-identity";/, `from ${JSON.stringify(taskIdentityUrl)};`],
     [/from "shared-observability";/, `from ${JSON.stringify(OBSERVABILITY_NOOP_URL)};`],
     [/from "shared-d1-timeout";/, `from ${JSON.stringify(timeoutUrl)};`],
+    [/from "shared-respond";/, `from ${JSON.stringify(repositoryFileUrl("shared/respond.js"))};`],
     [/from "shared-d1-query-wire";/, `from ${JSON.stringify(d1QueryWireDataUrl())};`],
     [/from "d1-runtime-read-cache";/, `from ${JSON.stringify(readCacheModuleUrl)};`],
     [/from "d1-runtime-test-hooks";/, `from ${JSON.stringify(testHooksUrl)};`],
@@ -181,6 +179,25 @@ const {
   routerReadCacheStateForTest,
   seedRouterReadCacheForTest,
 } = await import(moduleDataUrl(src));
+
+test("D1 router rejects a local actor redirect before attaching owner headers", async () => {
+  const env = {
+    D1_DATABASES: {
+      idFromName(/** @type {string} */ key) { return key; },
+      get() {
+        return {
+          async fetch(/** @type {string} */ _url, /** @type {RequestInit} */ init) {
+            assert.equal(init.redirect, "manual");
+            return Response.redirect("https://other.invalid/query", 307);
+          },
+        };
+      },
+    },
+  };
+  await assert.rejects(routeQueryToOwner({ dbKey: "tenant:main" }, env, { taskId: "task-a" }, false), {
+    code: "result-unknown", status: 503,
+  });
+});
 
 test("D1 router uses takeover owner even after refresh is disabled", async () => {
   const query = {

@@ -742,6 +742,8 @@ export async function fetchInvokeInit(props, objectName, request, requestId) {
   metadata.request = spec;
   return {
     method: "POST",
+    // The caller's binding-scoped Fetcher owns redirect handling for the original URL.
+    redirect: "manual",
     headers: binaryInvokeHeaders(requestId),
     body: /** @type {BodyInit} */ (encodeDoInvokeEnvelope(metadata, bodyBytes)),
   };
@@ -758,6 +760,7 @@ export async function fetchInvokeInit(props, objectName, request, requestId) {
 export function rpcInvokeInit(props, objectName, method, args, requestId) {
   return {
     method: "POST",
+    redirect: "manual",
     headers: binaryInvokeHeaders(requestId),
     body: /** @type {BodyInit} */ (rpcInvokeBody(props, objectName, method, args)),
   };

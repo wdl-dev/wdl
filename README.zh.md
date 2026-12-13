@@ -91,7 +91,7 @@ S3-compatible storage 承载 ASSETS 和 R2。D1 和 Durable Object SQLite 文件
 
 WDL 的 HA 模型是单区域、基于 service replica 的模型。Gateway、runtime pool、scheduler、workflows、D1 runtime 和 DO runtime 是独立的 service family；只要模块并发合同允许，operator 可以运行多个 task 或 pod。Tenant worker version 是 immutable，并按 id 加载，所以替换 runtime replica 不会改变 routing state。
 
-Stateful binding 不把 service discovery target 直接当作 owner，而是使用 ownership protocol。D1 ownership 按 physical database 划分；Durable Object ownership 按 owner scope 划分。两者的 owner record 都带 task identity、lease expiry 和 monotonic generation fence，因此旧 replica 在 takeover 后会 fail closed。Supervisor 在 rollout 时 drain 本地 D1/DO owner；普通 task 丢失则通过 lease expiry 让其他 replica takeover。Scheduler projection 是可修复的，queue 是 at-least-once，cron/queue dispatch 路径具备多副本安全性，Workflows 用 DB 2 lease 和 generation/run-token fence 推进 execution。Scheduler rollout 仍可能产生短暂 dispatch gap；missed cron slot 遵循已文档化的 best-effort cron 语义，不会回放。
+Stateful binding 不把 service discovery target 直接当作 owner，而是使用 ownership protocol。D1 ownership 按 physical database 划分；Durable Object ownership 按 owner scope 划分。两者的 owner record 都带 task identity、lease expiry 和 monotonic generation fence，因此旧 replica 在 takeover 后会 fail closed。Supervisor 在 rollout 时 drain 本地 D1/DO owner；普通 task 丢失则通过 lease expiry 让其他 replica takeover。Scheduler projection 是可修复的，queue 是 at-least-once，Workflows 用 DB 2 lease 和 generation/run-token fence 推进 execution。dispatch 协议、cron 语义和时区规则兼容时，Scheduler 副本可以重叠。调度规则变化时请遵循 [Scheduler 升级流程](docs/modules/queues-cron.zh.md#部署--rollout-注意事项)。错过的 cron slot 不会回放。
 
 完整架构见 [docs/architecture.zh.md](docs/architecture.zh.md)。
 

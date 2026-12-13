@@ -1,8 +1,7 @@
 // Pure cron helpers — diff two __meta__.crons lists and compute fire-slot
 // placements. No Redis / IO so trivially unit-testable.
 import { createHash } from "node:crypto";
-// Re-exported from shared/ where control promote + scheduler advance both consume it.
-export { nextFireMs, slotMsFor } from "shared-cron-time";
+export { nextFireMs, slotMsFor, validateCronFields } from "shared-cron-time";
 
 // Stable id for a (cron, timezone) pair. sha1 truncated to 10 hex chars —
 // collision space (>10^12) dwarfs the 10-entries-per-worker limit, and a

@@ -38,6 +38,7 @@ const config :Workerd.Config = (
       compatibilityDate = "2026-04-24",
       compatibilityFlags = ["nodejs_compat"],
       modules = [(name = "gc.js", esModule = embed "gc.js")],
+      bindings = [(name = "SELF", service = "gc")],
     )),
     (name = "modules", worker = (
       compatibilityDate = "2026-04-24",
@@ -75,5 +76,30 @@ const config :Workerd.Config = (
       modules = [(name = "rpc-stream-sink.js", esModule = embed "rpc-stream-sink.js")],
     )),
     (name = "http-source", external = (address = "127.0.0.1:8088", http = ())),
+    (name = "web-flags-legacy", worker = (
+      compatibilityDate = "2026-04-24",
+      compatibilityFlags = ["nodejs_compat"],
+      modules = .httpModules,
+      globalOutbound = "web-flags-peer",
+      bindings = [(name = "MODERN", json = "false"), (name = "PEER", service = "web-flags-peer")],
+    )),
+    (name = "web-flags-modern", worker = (
+      compatibilityDate = "2026-04-24",
+      compatibilityFlags = ["nodejs_compat", "fetch_redirect_error", "websocket_standard_url_and_extensions"],
+      modules = .httpModules,
+      globalOutbound = "web-flags-peer",
+      bindings = [(name = "MODERN", json = "true"), (name = "PEER", service = "web-flags-peer")],
+    )),
+    (name = "web-flags-peer", worker = (
+      compatibilityDate = "2026-04-24",
+      modules = [(name = "http-flags-peer.js", esModule = embed "http-flags-peer.js")],
+    )),
   ],
 );
+
+const httpModules :List(Workerd.Worker.Module) = [
+  (name = "http-flags.js", esModule = embed "http-flags.js"),
+  (name = "runtime-bindings-proxy", esModule = embed "../../runtime/bindings/proxy.js"),
+  (name = "shared-internal-auth", esModule = embed "../../shared/internal-auth.js"),
+  (name = "shared-respond", esModule = embed "../../shared/respond.js"),
+];

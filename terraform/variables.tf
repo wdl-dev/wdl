@@ -280,7 +280,7 @@ variable "do_runtime_container_memory" {
 variable "scheduler_desired_count" {
   type        = number
   default     = 1
-  description = "Scheduler task count. Defaults to 1; current dispatch paths are multi-replica safe, so raise after capacity review."
+  description = "Scheduler task count. Defaults to 1; multiple replicas require compatible dispatch protocols, cron semantics and time-zone rules. Increase after capacity review."
 }
 
 variable "workflows_desired_count" {

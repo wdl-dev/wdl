@@ -4,8 +4,10 @@ import {
   diffieHellman, generateKeyPairSync, KeyObject,
 } from "node:crypto";
 import { Buffer } from "node:buffer";
-import { BoundSocket } from "node:net";
-import { domainToASCII, domainToUnicode, format } from "node:url";
+import { channel } from "node:diagnostics_channel";
+import { BoundSocket, Server } from "node:net";
+import { domainToASCII, domainToUnicode, fileURLToPathBuffer, format } from "node:url";
+import { isStringOneByteRepresentation } from "node:v8";
 
 const storage = new AsyncLocalStorage();
 const globalResource = new AsyncResource("wdl-global-probe");
@@ -61,6 +63,7 @@ function keyExportProbe() {
 
 function urlProbe() {
   return {
+    pathBytes: [...fileURLToPathBuffer("file:///x%FF")],
     ascii: domainToASCII("b\u00fccher.example"),
     unicode: domainToUnicode("xn--bcher-kva.example"),
     formatted: format(new URL("https://user:pass@xn--bcher-kva.example:8443/path?q=1#part"), {
@@ -69,6 +72,16 @@ function urlProbe() {
     ipv6: format(new URL("http://user:pass@[::1]:8080/path?q=1#part"), {
       auth: false, fragment: false, search: false, unicode: true,
     }),
+  };
+}
+
+function nodeValuesProbe() {
+  const id = Symbol("probe");
+  return {
+    namedChannel: channel("wdl").name,
+    symbolPreserved: channel(id).name === id,
+    oneByte: ["ascii", "\u00e9", "\u4e2d"].map((value) => isStringOneByteRepresentation(value)),
+    callableServer: Server() instanceof Server,
   };
 }
 
@@ -186,6 +199,7 @@ export default {
       case "/crypto": return Response.json(keyExportProbe());
       case "/crypto-interop": return Response.json(await cryptoInteropProbe());
       case "/url": return Response.json(urlProbe());
+      case "/values": return Response.json(nodeValuesProbe());
       case "/rejection-reentry": return Response.json(await rejectionReentryProbe());
       case "/bound-socket": return Response.json(boundSocketProbe());
       default: return new Response(null, { status: 404 });

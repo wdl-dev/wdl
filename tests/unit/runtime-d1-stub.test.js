@@ -218,6 +218,7 @@ function makeRuntimeDb(handler) {
       calls.push({
         ...body,
         url,
+        redirect: init.redirect,
         headers: Object.fromEntries(new Headers(init.headers).entries()),
         signal: init.signal,
       });
@@ -568,6 +569,44 @@ test("D1 runtime stub: ignores invalid owner hint endpoints", async () => {
       assert.deepEqual(metricOutcomes("d1_owner_hint_outcomes"), ["miss", "miss"]);
     });
   }
+});
+
+test("D1 runtime stub: redirects never replay queries or supply owner hints", async () => {
+  const headers = {
+    location: "https://other.invalid/query",
+    "x-wdl-d1-owner-task-id": "task-a",
+    "x-wdl-d1-owner-endpoint": "d1-runtime-a:8787",
+    "x-wdl-d1-owner-generation": "7",
+  };
+  const redirect = d1Response({ success: true }, { status: 307, headers });
+  const { db, calls } = makeRuntimeDb(() => calls.length === 1
+    ? redirect
+    : d1Response({ success: true }, { headers }));
+  const write = () => db.query("run", [{ sql: "INSERT INTO items VALUES (1)", params: [] }]);
+  const unknown = { name: "D1_ERROR", code: "result-unknown", retryable: false };
+  /** @type {RequestInit[]} */
+  const direct = [];
+  await withMockedFetch(async (_url, init = {}) => {
+    direct.push(init);
+    return d1Response({ success: false, error: "not-owner", retryable: true }, { status: 308, headers });
+  }, async () => {
+    await assert.rejects(write(), unknown);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].redirect, "manual");
+    assert.ok(redirect.bodyUsed);
+    await db.query("all", [{ sql: "select 1", params: [] }]);
+    assert.equal(direct.length, 0);
+    await assert.rejects(write(), unknown);
+    assert.equal(direct.length, 1);
+    assert.equal(direct[0].redirect, "manual");
+    assert.equal(calls.length, 2);
+    assert.deepEqual(D1_RUNTIME_STUB_TEST_STATE.logs.map(({ fields }) => [
+      fields.upstream_status, fields.upstream_cause_code,
+    ]), [[307, "unexpected-redirect"], [308, "unexpected-redirect"]]);
+    assert.doesNotMatch(JSON.stringify(D1_RUNTIME_STUB_TEST_STATE.logs), /other\.invalid/);
+    await db.query("all", [{ sql: "select 2", params: [] }]);
+    assert.equal(calls.length, 3);
+  });
 });
 
 test("D1 runtime stub: stale owner hint ownership error clears hint and falls back to router", async () => {

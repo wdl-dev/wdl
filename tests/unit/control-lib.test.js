@@ -9,10 +9,11 @@ import {
   validateModulePath,
 } from "../../shared/ns-pattern.js";
 import {
+  MAX_WORKER_COMPATIBILITY_DATE,
   MIN_DYNAMIC_WORKER_COMPATIBILITY_DATE,
   WDL_UNSUPPORTED_COMPAT_FLAGS,
+  WORKERD_COMPAT_SOURCE_VERSION,
   WORKERD_EXPERIMENTAL_COMPAT_FLAGS,
-  WORKERD_EXPERIMENTAL_COMPAT_FLAGS_SOURCE_VERSION,
 } from "../../shared/workerd-compat-flags.js";
 
 const packageJson = /** @type {any} */ (readRepositoryJson("package.json"));
@@ -37,7 +38,6 @@ const {
   NS_RE,
   parseControlRoute,
   configuredPublicUrl,
-  parseWorkerdDependencyVersion,
   platformVersionFromSource,
   BundleMetaError,
   parseBundleMeta,
@@ -85,8 +85,6 @@ const {
   MAX_RETRIES,
 } = controlTopology;
 const {
-  MAX_WORKER_COMPATIBILITY_DATE,
-  maxWorkerCompatibilityDateFromPackageJson,
   normalizeModule,
   prepareBundle,
   normalizeWorkflows,
@@ -849,7 +847,8 @@ test("prepareBundle: compatibilityFlags preserved", () => {
 });
 
 test("prepareBundle: experimental workerd compatibility flags are rejected", () => {
-  for (const flag of ["unsafe_module", "wasm_memory_discard", "auto_inject_python_workers", "r2_binding_jsrpc", "expose_serialization_test_class"]) {
+  for (const flag of ["unsafe_module", "wasm_memory_discard", "auto_inject_python_workers",
+    "r2_binding_jsrpc", "expose_serialization_test_class", "import_defer", "typescript_strip_types"]) {
     assert.throws(
       () => prepareBundle(
         "w.js",
@@ -939,16 +938,6 @@ test("prepareBundle: compatibilityDate validates shape before commit", () => {
 });
 
 test("validateCompatibilityDate rejects future and unsupported workerd dates", () => {
-  const unsupported = new Date(`${MAX_WORKER_COMPATIBILITY_DATE}T00:00:00Z`);
-  unsupported.setUTCDate(unsupported.getUTCDate() + 1);
-  const unsupportedDate = [
-    String(unsupported.getUTCFullYear()).padStart(4, "0"),
-    String(unsupported.getUTCMonth() + 1).padStart(2, "0"),
-    String(unsupported.getUTCDate()).padStart(2, "0"),
-  ].join("-");
-  const afterUnsupported = new Date(unsupported);
-  afterUnsupported.setUTCDate(afterUnsupported.getUTCDate() + 1);
-
   assert.equal(
     validateCompatibilityDate("2026-06-20", new Date("2026-06-30T00:00:00Z")),
     "2026-06-20"
@@ -965,39 +954,22 @@ test("validateCompatibilityDate rejects future and unsupported workerd dates", (
     () => validateCompatibilityDate("2026-06-15", new Date("2026-06-14T00:00:00Z")),
     /must not be later than today UTC/
   );
+  const nextDay = new Date(`${MAX_WORKER_COMPATIBILITY_DATE}T00:00:00Z`);
+  nextDay.setUTCDate(nextDay.getUTCDate() + 1);
+  assert.equal(
+    validateCompatibilityDate(MAX_WORKER_COMPATIBILITY_DATE, nextDay),
+    MAX_WORKER_COMPATIBILITY_DATE
+  );
   assert.throws(
-    () => validateCompatibilityDate(unsupportedDate, afterUnsupported),
+    () => validateCompatibilityDate(nextDay.toISOString().slice(0, 10), nextDay),
     /newer than bundled workerd supports/
   );
 });
 
-test("MAX_WORKER_COMPATIBILITY_DATE matches pinned workerd release plus seven days", () => {
-  const parsed = parseWorkerdDependencyVersion(JSON.stringify({
-    dependencies: { workerd: PACKAGE_WORKERD_DEP },
-  }));
-  assert.ok(parsed, `unexpected workerd dependency format ${PACKAGE_WORKERD_DEP}`);
-  assert.equal(parsed.version, WORKERD_VERSION);
-  const max = new Date(Date.UTC(parsed.year, parsed.month - 1, parsed.day + 7));
-  const expected = [
-    String(max.getUTCFullYear()).padStart(4, "0"),
-    String(max.getUTCMonth() + 1).padStart(2, "0"),
-    String(max.getUTCDate()).padStart(2, "0"),
-  ].join("-");
-  assert.equal(MAX_WORKER_COMPATIBILITY_DATE, expected);
-  assert.equal(
-    maxWorkerCompatibilityDateFromPackageJson(JSON.stringify({ dependencies: { workerd: PACKAGE_WORKERD_DEP } })),
-    expected
-  );
-  assert.equal(maxWorkerCompatibilityDateFromPackageJson(JSON.stringify({ dependencies: {} })), null);
-});
-
-test("workerd experimental compat flag mirror matches pinned workerd source version", () => {
-  const regenerate = [
-    "Regenerate shared/workerd-compat-flags.js from an upstream workerd checkout:",
-    "node scripts/extract-workerd-experimental-compat-flags.mjs",
-    "/path/to/workerd/src/workerd/io/compatibility-date.capnp",
-  ].join(" ");
-  assert.equal(WORKERD_EXPERIMENTAL_COMPAT_FLAGS_SOURCE_VERSION, WORKERD_VERSION, regenerate);
+test("workerd maximum date and experimental flags follow the exact dependency pin", () => {
+  assert.equal(PACKAGE_WORKERD_DEP, WORKERD_VERSION);
+  assert.equal(WORKERD_COMPAT_SOURCE_VERSION, WORKERD_VERSION,
+    "Refresh shared/workerd-compat-flags.js from maximum-compatibility-date.txt and compatibility-date.capnp");
   assert.ok(WORKERD_EXPERIMENTAL_COMPAT_FLAGS.includes("experimental"));
   assert.ok(WORKERD_EXPERIMENTAL_COMPAT_FLAGS.includes("unsafe_module"));
   assert.ok(WORKERD_EXPERIMENTAL_COMPAT_FLAGS.includes("python_workers_development"));
@@ -1009,13 +981,17 @@ test("workerd experimental compat flag mirror matches pinned workerd source vers
   assert.equal(WORKERD_EXPERIMENTAL_COMPAT_FLAGS.includes("python_workers_314"), false);
   assert.equal(WORKERD_EXPERIMENTAL_COMPAT_FLAGS.includes("auto_grpc_convert"), false);
   assert.ok(WORKERD_EXPERIMENTAL_COMPAT_FLAGS.includes("connect_handler_starttls"));
+  assert.ok(WORKERD_EXPERIMENTAL_COMPAT_FLAGS.includes("connect_handler_immediate_tls"));
+  assert.ok(WORKERD_EXPERIMENTAL_COMPAT_FLAGS.includes("internal_new_http_client"));
   assert.ok(WORKERD_EXPERIMENTAL_COMPAT_FLAGS.includes("offpeak_location_hint"));
   assert.ok(WORKERD_EXPERIMENTAL_COMPAT_FLAGS.includes("python_zstd_snapshot"));
   assert.ok(WORKERD_EXPERIMENTAL_COMPAT_FLAGS.includes("r2_binding_jsrpc"));
-  assert.ok(WORKERD_EXPERIMENTAL_COMPAT_FLAGS.includes("rpc_dispose_cancels_call"));
+  assert.equal(WORKERD_EXPERIMENTAL_COMPAT_FLAGS.includes("rpc_dispose_cancels_call"), false);
   assert.ok(WORKERD_EXPERIMENTAL_COMPAT_FLAGS.includes("expose_serialization_test_class"));
   assert.equal(WORKERD_EXPERIMENTAL_COMPAT_FLAGS.includes("nodejs_process_version_24"), false);
-  assert.equal(WORKERD_EXPERIMENTAL_COMPAT_FLAGS.length, 44);
+  assert.ok(WORKERD_EXPERIMENTAL_COMPAT_FLAGS.includes("import_defer"));
+  assert.ok(WORKERD_EXPERIMENTAL_COMPAT_FLAGS.includes("typescript_strip_types"));
+  assert.equal(WORKERD_EXPERIMENTAL_COMPAT_FLAGS.length, 46);
   // The new module registry graduated upstream, but WDL's generated wrapper is
   // the actual loader main module and cannot preserve tenant import.meta.main.
   assert.equal(WORKERD_EXPERIMENTAL_COMPAT_FLAGS.includes("new_module_registry"), false);
@@ -1708,6 +1684,44 @@ test("parseCronList: unknown timezone rejected", () => {
   );
 });
 
+test("parseCronList: rejects bare UTC offsets even when Intl accepts them", () => {
+  for (const timezone of ["+08", "+0800", "+08:00", "-01:30", "-00:00", "\u221208:00"]) {
+    assert.throws(
+      () => parseCronList([{ cron: "0 9 * * *", timezone }]),
+      /named IANA time zone/,
+      timezone
+    );
+  }
+});
+
+test("parseCronList: admits Scheduler names without rewriting timezone identity", () => {
+  const cron = "0 9 * * *";
+  for (const timezone of ["PST", "cst", "IST", "AST"]) {
+    assert.throws(() => parseCronList([{ cron, timezone }]), /time zone/, timezone);
+  }
+  for (const timezone of ["EST", "CET", "us/pacific", "America/New_York"]) {
+    assert.deepEqual(parseCronList([{ cron, timezone }]), [{ cron, timezone }]);
+  }
+});
+
+test("parseCronList: checks skipped endpoints of stepped ranges in lists and named ranges", () => {
+  for (const cron of ["0-10/2,1-60/2 * * * *", "0 9 * * MON-8/2", "0 9 * * 1-08/2#L"]) {
+    assert.throws(() => parseCronList([{ cron }]), /range end .* exceeds/, cron);
+  }
+  const cron = "0-10/2,11-59/2 9 * JAN-DEC/2 MON-7/2";
+  assert.deepEqual(parseCronList([{ cron }]), [{ cron, timezone: "UTC" }]);
+});
+
+test("parseCronList: last weekday shorthand only applies to individual weekdays", () => {
+  for (const day of ["1-5L", "MON-FRIl", "0,1-5L", "+1-5L", "1-5/2L", "*/2l"]) {
+    assert.throws(() => parseCronList([{ cron: `0 9 * * ${day}` }]), /#L/, day);
+  }
+  for (const day of ["5L", "FRIL", "1-5,6L", "1-5#L", "MON-FRI#l", "1-5/2#L", "*/2#L"]) {
+    const cron = `0 9 * * ${day}`;
+    assert.deepEqual(parseCronList([{ cron }]), [{ cron, timezone: "UTC" }]);
+  }
+});
+
 test("parseCronList: empty cron rejected", () => {
   assert.throws(() => parseCronList([{ cron: "   " }]), /non-empty string "cron"/);
 });
@@ -2328,21 +2342,6 @@ test("platformVersionFromSource preserves the exact WDL release counter", () => 
     '{"version":"wdl.20260817.1"}',
   ]) {
     assert.equal(platformVersionFromSource(source), "wdl.unknown", source);
-  }
-});
-
-test("parseWorkerdDependencyVersion owns the bundled dependency grammar", () => {
-  assert.deepEqual(
-    parseWorkerdDependencyVersion(JSON.stringify({ dependencies: { workerd: "^1.20260531.12" } })),
-    { version: "1.20260531.12", year: 2026, month: 5, day: 31, patch: 12 }
-  );
-  for (const source of [
-    "{",
-    JSON.stringify({ dependencies: {} }),
-    JSON.stringify({ dependencies: { workerd: "2.20260531.1" } }),
-    JSON.stringify({ dependencies: { workerd: "1.20260531" } }),
-  ]) {
-    assert.equal(parseWorkerdDependencyVersion(source), null);
   }
 });
 

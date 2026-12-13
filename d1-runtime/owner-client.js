@@ -23,7 +23,7 @@ import {
 import { withInternalAuth } from "shared-internal-auth";
 import { forwardOwnerRequest } from "shared-owner-forwarder";
 import { validOwnerEndpointForService } from "shared-owner-endpoint";
-import { contentTypeEssence } from "shared-respond";
+import { contentTypeEssence, discardRedirectResponse } from "shared-respond";
 
 /**
  * @typedef {Record<string, unknown> & { D1_QUERY_TIMEOUT_MS?: unknown }} D1Env
@@ -64,10 +64,12 @@ export async function probeOwner(env, query, owner) {
     const res = await fetch(
       `http://${owner.endpoint}/internal/d1/probe?dbKey=${encodeURIComponent(query.dbKey)}&generation=${owner.generation}`,
       {
+        redirect: "manual",
         headers: withInternalAuth(undefined, env),
         signal: AbortSignal.timeout(probeTimeoutMs(env)),
       }
     );
+    if (discardRedirectResponse(res)) return { outcome: "probe-unhealthy", status: res.status };
     const body = await res.json().catch(() => null);
     if (res.status === 503 && body?.status === "draining") return { outcome: "draining", body };
     if (!res.ok) return { outcome: "probe-unhealthy", status: res.status, body };
@@ -133,7 +135,7 @@ export async function forwardToOwner(query, env, owner, requestId = null, hopCou
       isTimeoutError: isD1QueryTimeoutError,
       unavailableError: () => resultUnknownError(query, "owner transport failed after forwarding"),
     });
-    if (ownerEndpointReturnedUnknownResult(response)) {
+    if (discardRedirectResponse(response) || ownerEndpointReturnedUnknownResult(response)) {
       throw resultUnknownError(query, `owner endpoint returned HTTP ${response.status}`);
     }
     return response;

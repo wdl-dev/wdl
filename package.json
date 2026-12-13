@@ -30,25 +30,26 @@
     "dev:rebuild": "npm run compile:workerd:local && docker compose restart",
     "test:integration": "node scripts/run-integration-tests.js",
     "test:integration:cli": "node scripts/run-cli-integration-tests.js",
+    "test:d1:native": "node scripts/run-integration-tests.js tests/integration/manual/d1-native.test.js",
     "test": "node scripts/run-parallel.js lint typecheck typecheck:strict typecheck:node && npm run test:unit",
     "test:all": "npm run test && npm run test:integration",
     "build:vendor": "esbuild ./shared/vendor/.entry-croner.mjs --bundle --format=esm --platform=browser --target=es2025 --outfile=./shared/vendor/croner.js && esbuild ./shared/vendor/.entry-aws-sigv4.mjs --bundle --format=esm --platform=browser --target=es2025 --banner:js='// @ts-nocheck' --outfile=./shared/vendor/aws-sigv4.js",
     "build:third-party-licenses": "node scripts/generate-third-party-license-bundles.mjs"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "5.20261116.1",
+    "@cloudflare/workers-types": "5.20261210.1",
     "@eslint/js": "^10.0.1",
-    "@types/node": "^24.19.2",
+    "@types/node": "^24.19.5",
     "esbuild": "^0.28.2",
-    "eslint": "^10.15.0",
-    "globals": "^17.14.0",
-    "knip": "^6.45.1",
-    "openai": "^7.57.0",
-    "oxc-parser": "^0.158.0",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.0",
+    "knip": "^6.55.0",
+    "openai": "^7.74.0",
+    "oxc-parser": "^0.162.0",
     "typescript": "^7.0.2",
     "yaml": "^2.9.1"
   },
   "dependencies": {
-    "workerd": "1.20261116.1"
+    "workerd": "1.20261210.1"
   }
 }

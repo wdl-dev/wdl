@@ -1800,6 +1800,39 @@ test("AI host binds resolver responses to the requested model and transport", as
   }
 });
 
+test("AI host rejects resolver redirects without parsing, forwarding or retrying", async () => {
+  /** @type {Array<{url: string, redirect?: RequestRedirect}>} */
+  const calls = [];
+  let cancelled = 0;
+  let providerCalls = 0;
+  const { binding } = makeAiBinding({
+    AI_NETWORK: { async fetch() { providerCalls++; throw new Error("unexpected provider request"); } },
+  });
+  await withMockedProperty(globalThis, "fetch", async (url, init) => {
+    calls.push({ url: String(url), redirect: init?.redirect });
+    return new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"error":"redis_error","message":"private"}'));
+        controller.close();
+      },
+      cancel() { cancelled++; },
+    }), { status: 307, headers: { location: "https://unexpected.invalid/private" } });
+  }, async () => {
+    for (const req of [request({ model: "openai/primary", input: "hello" }), new Request("https://ai.wdl/v1/models")]) {
+      const response = await binding.fetch(req);
+      assert.deepEqual(await readJsonResponse(response, 503, "resolver redirect"), {
+        request_id: "rid-ai-test", error: "ai_resolver_unavailable", message: "AI resolver is unavailable",
+      });
+    }
+  });
+  assert.deepEqual(calls, [
+    { url: "http://redis-proxy:8080/ai/resolve", redirect: "manual" },
+    { url: "http://redis-proxy:8080/ai/models", redirect: "manual" },
+  ]);
+  assert.equal(cancelled, 2);
+  assert.equal(providerCalls, 0);
+});
+
 test("AI host sanitizes internal resolver failures", async () => {
   const cases = [
     {
@@ -1887,6 +1920,8 @@ class FakeResponse {
 class FakeWebSocket {
   constructor() {
     this.binaryType = "blob";
+    this.bufferedAmount = 0;
+    this.autoDrain = true;
     this.accepted = false;
     /** @type {unknown[]} */
     this.sent = [];
@@ -1913,8 +1948,16 @@ class FakeWebSocket {
   /** @param {unknown} data */
   send(data) {
     if (!this.accepted) throw new TypeError("socket is not accepted");
+    if (this.closed) throw new TypeError("socket is closed");
+    this.bufferedAmount += typeof data === "string"
+      ? Buffer.byteLength(data)
+      : /** @type {ArrayBuffer | ArrayBufferView} */ (data).byteLength;
     this.sent.push(data);
+    if (this.autoDrain) this.drain();
   }
+
+  /** @param {number} [bytes] */
+  drain(bytes = this.bufferedAmount) { this.bufferedAmount -= bytes; }
 
   /** @param {number} [code] @param {string} [reason] */
   close(code = undefined, reason = undefined) {
@@ -2001,7 +2044,7 @@ async function openFakeAiWebSocket(options = {}) {
     providerCalls,
     resolverCalls,
     responseHeaders,
-    providerSignal,
+    providerSignal: /** @type {AbortSignal | null} */ (providerSignal),
     waitUntilTasks,
   };
 }
@@ -2131,6 +2174,86 @@ test("AI WebSocket frame admission counts UTF-8 bytes at the exact limit", async
   assert.equal(downstream.closed?.code, 1009);
   assert.equal(aiPoolStateForTest().websocket.inUse, 0);
 });
+
+for (const direction of ["client", "provider"]) {
+  test(`AI WebSocket bounds the native queue for ${direction}-originated frames and drains independently`, async () => {
+    const { upstream, downstream, providerCalls, providerSignal, waitUntilTasks } = await openFakeAiWebSocket({
+      resolution: openAiResolution({
+        protocol: "realtime",
+        transport: "realtime_websocket",
+        destination: "wss://api.openai.com/v1/realtime",
+        capabilities: { binaryFrames: true },
+      }),
+    });
+    assert.ok(downstream);
+    const target = direction === "client" ? upstream : downstream;
+    const source = direction === "client" ? downstream : upstream;
+    const cap = 32 * 1024 * 1024;
+    target.autoDrain = false;
+    const binary = new ArrayBuffer(AI_WS_FRAME_MAX_BYTES);
+    for (let index = 0; index < cap / binary.byteLength; index += 1) {
+      source.dispatch("message", { data: binary });
+    }
+    assert.equal(target.bufferedAmount, cap);
+    assert.equal(target.sent.length, 32);
+    assert.equal(target.closed, null);
+    assert.equal(aiPoolStateForTest().websocket.inUse, 1);
+    target.dispatch("message", { data: binary });
+    assert.equal(source.sent.length, 1, "the opposite direction still has its own budget");
+
+    target.drain(binary.byteLength);
+    source.dispatch("message", { data: binary });
+    assert.equal(target.bufferedAmount, cap);
+    assert.equal(target.sent.length, 33, "drained bytes can be reused");
+    source.dispatch("message", { data: new ArrayBuffer(1) });
+    const closed = { code: 1013, reason: "AI websocket send buffer full" };
+    assert.deepEqual(upstream.closed, closed);
+    assert.deepEqual(downstream.closed, closed);
+    assert.equal(target.sent.length, 33);
+    assert.equal(target.bufferedAmount, cap);
+    assert.equal(providerSignal?.aborted, true);
+    assert.equal(aiPoolStateForTest().websocket.inUse, 0);
+    await Promise.all(waitUntilTasks);
+
+    upstream.dispatch("error");
+    downstream.dispatch("error");
+    upstream.dispatch("close", { code: 1011, reason: "late failure" });
+    downstream.dispatch("close", { code: 1000, reason: "done" });
+    source.dispatch("message", { data: binary });
+    await delay(120);
+    assert.equal(providerCalls.length, 1);
+    assert.equal(target.sent.length, 33);
+    assert.deepEqual(upstream.closed, closed);
+    assert.deepEqual(downstream.closed, closed);
+    assert.deepEqual(AI_HOST_TEST_STATE.metrics.filter((entry) =>
+      entry.name === "ai_pool_events" && entry.labels.pool === "websocket"
+    ).map((entry) => entry.labels.outcome), ["acquired", "outgoing_buffer_overflow"]);
+  });
+
+  test(`AI WebSocket native ${direction} admission uses exact UTF-8 and rewritten frame bytes`, async () => {
+    const { upstream, downstream, waitUntilTasks } = await openFakeAiWebSocket();
+    assert.ok(downstream);
+    const target = direction === "client" ? upstream : downstream;
+    const source = direction === "client" ? downstream : upstream;
+    const text = direction === "client" ? '{"type":"response.create","input":"\u4e2d"}' : "\u4e2d";
+    const forwarded = direction === "client"
+      ? '{"type":"response.create","input":"\u4e2d","model":"gpt-test"}' : text;
+    const bytes = Buffer.byteLength(forwarded);
+    const cap = 32 * 1024 * 1024;
+    target.autoDrain = false;
+    target.bufferedAmount = cap - bytes;
+    source.dispatch("message", { data: text });
+    assert.deepEqual(target.sent, [forwarded]);
+    assert.equal(target.bufferedAmount, cap);
+    assert.equal(target.closed, null);
+    target.drain(bytes - 1);
+    source.dispatch("message", { data: text });
+    assert.deepEqual(target.sent, [forwarded]);
+    assert.deepEqual(target.closed, { code: 1013, reason: "AI websocket send buffer full" });
+    assert.equal(aiPoolStateForTest().websocket.inUse, 0);
+    await Promise.all(waitUntilTasks);
+  });
+}
 
 test("AI host cancels an oversized WebSocket rejection response", async () => {
   let cancelled = false;

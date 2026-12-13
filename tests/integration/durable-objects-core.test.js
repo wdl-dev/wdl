@@ -279,6 +279,12 @@ test("Durable Object RPC dispatches class methods with structured args", async (
     textOverLimit: tooBig,
   });
 
+  assert.deepEqual(await readIntegrationJson(
+    await gatewayFetch(ns, "/rooms/sql-cursor-close?name=cursor"), 200
+  ), [
+    { first: 1, heldLock: true, remaining: 0 },
+    { first: 1, heldLock: true, remaining: 0 },
+  ]);
   const undefinedResult = await gatewayFetch(ns, "/rooms/undefined?name=alice");
   const undefinedResultText = await undefinedResult.text();
   assert.equal(undefinedResult.status, 200, undefinedResultText);

@@ -50,13 +50,11 @@ COPY scripts ./scripts
 
 RUN npm run compile:workerd
 
-# Resolve the workerd npm package's symlink wrapper to the real binary so
-# the runtime stage can ship it without keeping all of node_modules. The
-# Cloudflare-published Linux binary is glibc-linked, so the runtime stage
-# must stay on a glibc base image.
-RUN cp -L /app/node_modules/.bin/workerd /workerd && /workerd --version
+# Without postinstall, .bin/workerd is a Node launcher. Distroless needs the
+# platform binary selected by the package, independent of npm's script policy.
+RUN cp "$(node -p 'require("workerd").default')" /workerd && /workerd --version
 
-FROM gcr.io/distroless/base-debian13@sha256:0e48b9bcd868bce9fa872cee10b52961d9e32677823da4bf68eefb44f38e7b9d AS base
+FROM gcr.io/distroless/base-debian13@sha256:923cd61432dc06a56a66d41059814c462411d341c2e5aec92f3f281667a6dd69 AS base
 WORKDIR /app
 ARG WDL_VERSION
 ARG VCS_REF

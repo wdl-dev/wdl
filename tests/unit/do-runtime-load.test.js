@@ -10,7 +10,7 @@ import { parseJsonText } from "../helpers/json-payload.js";
 import { installMockFetch, withMockedFetch } from "../helpers/mock-fetch.js";
 import { withMockedGlobal } from "../helpers/mock-global.js";
 import { installConsoleMethodCapture } from "../helpers/output-capture.js";
-import { sharedInternalAuthUrl } from "../helpers/runtime-proxy-stub.js";
+import { runtimeProxyBindingStubUrl } from "../helpers/runtime-proxy-stub.js";
 import {
   DO_RUNTIME_RESERVED_MODULE,
   doRuntimeInjectedModuleSources,
@@ -61,7 +61,7 @@ export function logStructured(_service, _level, _event, fields = {}) {
 `);
 const alarmShimSourceUrl = repositoryFileUrl("do-runtime/alarm-shim-source.js");
 const doRuntimeLoadCodeBudgetUrl = repositoryFileUrl("do-runtime/load-code-budget.js");
-const sharedInternalAuthUrlForTest = sharedInternalAuthUrl();
+const proxyBindingUrl = runtimeProxyBindingStubUrl();
 const sharedRespondUrlForTest = repositoryFileUrl("shared/respond.js");
 
 const src = applyModuleReplacements(readRepositoryFile("do-runtime/load.js"), [
@@ -69,7 +69,7 @@ const src = applyModuleReplacements(readRepositoryFile("do-runtime/load.js"), [
   [/from "runtime-load";/, `from ${JSON.stringify(runtimeLoadUrl)};`],
   [/from "do-runtime-protocol";/, `from ${JSON.stringify(protocolUrl)};`],
   [/from "shared-observability";/, `from ${JSON.stringify(observabilityUrl)};`],
-  [/from "shared-internal-auth";/, `from ${JSON.stringify(sharedInternalAuthUrlForTest)};`],
+  [/from "runtime-bindings-proxy";/, `from ${JSON.stringify(proxyBindingUrl)};`],
   [/from "shared-respond";/, `from ${JSON.stringify(sharedRespondUrlForTest)};`],
   [/from "do-runtime-alarm-shim-source";/, `from ${JSON.stringify(alarmShimSourceUrl)};`],
   [/from "do-runtime-load-code-budget";/, `from ${JSON.stringify(doRuntimeLoadCodeBudgetUrl)};`],
@@ -168,6 +168,29 @@ test("DO runtime load: does not retry non-retryable proxy responses", async () =
   );
 
   assert.equal(/** @type {any} */ (globalThis).__doLoadFetches.length, 1);
+});
+
+test("DO runtime load: proxy 3xx are non-retryable protocol failures, not public redirect statuses", async () => {
+  for (const status of [302, 304, 307]) {
+    let calls = 0;
+    let cancelled = false;
+    await withMockedFetch(async (_url, init) => {
+      calls++;
+      assert.equal(init?.redirect, "manual");
+      const body = status === 304 ? null : new ReadableStream({ cancel() { cancelled = true; } });
+      return new Response(body, { status, headers: { location: "https://unexpected.invalid/private" } });
+    }, async () => {
+      await assert.rejects(
+        mod.loadViaProxy({ REDIS_PROXY_URL: "http://redis-proxy", WDL_INTERNAL_AUTH_TOKEN: "test" }, invoke()),
+        (err) => doErrorMatches(err, {
+          status: 503, code: "bundle_load_invalid_status", details: { upstreamStatus: status },
+        })
+      );
+    });
+    assert.equal(calls, 1);
+    assert.equal(cancelled, status !== 304);
+  }
+  assert.equal(/** @type {any} */ (globalThis).__doLoadWarnings.length, 0);
 });
 
 test("DO runtime load: invalid content-type fails without retrying", async () => {

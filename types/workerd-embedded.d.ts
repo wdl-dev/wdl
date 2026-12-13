@@ -1,8 +1,3 @@
-declare module "wdl-package-json-source" {
-  const source: string;
-  export default source;
-}
-
 declare module "wdl-version-source" {
   const source: string;
   export default source;

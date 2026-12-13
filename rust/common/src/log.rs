@@ -1,4 +1,4 @@
-use chrono::{SecondsFormat, Utc};
+use jiff::Timestamp;
 use serde_json::Value as JsonValue;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -127,7 +127,7 @@ fn push_json_value_entry(line: &mut Vec<u8>, first: &mut bool, key: &str, value:
 }
 
 fn now_log_ts() -> String {
-    Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
+    format!("{:.3}", Timestamp::now())
 }
 
 #[cfg(test)]

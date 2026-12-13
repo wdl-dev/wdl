@@ -134,7 +134,7 @@ WDL 遵循 Wrangler selected-env 继承规则：
 | `[[platform_bindings]]` | 从 platform-tier namespace 解析一个 `SCREAMING_SNAKE_CASE` symbolic platform export，并冻结到 caller。 |
 | `route` / `routes` | 原样发给 control；control 负责 pattern grammar 和 platform-domain rejection。 |
 | `workers_dev` | `false` 让该 worker 退出 `<ns>.<platform-domain>/<worker>/` subdomain route，同时保留 pattern route；要求至少有一条 `route`/`routes`。默认启用。 |
-| `[triggers] crons` 和 `[[triggers.schedules]]` | Cloudflare-compatible UTC cron 加 WDL timezone extension。 |
+| `[triggers] crons` 和 `[[triggers.schedules]]` | UTC cron 加 WDL 的 [IANA 时区名称支持](queues-cron.zh.md#接口)，不接受裸 UTC 偏移。 |
 | `[[queues.producers]]` 和 `[[queues.consumers]]` | Producer 和 consumer metadata。`max_concurrency` 被拒绝。 |
 | `[[workflows]]` | Same-worker Workflow binding。 |
 | `[ai]` | 声明一个 tenant binding name，例如 `binding = "AI"`。Provider metadata 和 credential 是由 `wdl ai` 单独管理的 namespace resource，不会进入 bundle，也不会继承到 selected environment。 |

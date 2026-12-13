@@ -5,9 +5,9 @@
 import {
   optionalRedisProxyBaseUrl,
   proxyEndpoint,
+  proxyFetch,
 } from "runtime-bindings-proxy";
 import { errorMessage } from "shared-errors";
-import { withInternalAuth } from "shared-internal-auth";
 import { utf8ByteLength } from "shared-utf8";
 
 // Active-set cache. Keep the timing constants beside the implementation;
@@ -59,10 +59,9 @@ export function makeActiveSetCache() {
     if (activeFetchInflight) return await activeFetchInflight;
     activeFetchInflight = (async () => {
       try {
-        const res = await fetch(proxyEndpoint(base, "/logs/tail/active"), {
-          headers: withInternalAuth(undefined, env),
+        const res = await proxyFetch(proxyEndpoint(base, "/logs/tail/active"), {
           signal: AbortSignal.timeout(ACTIVE_FETCH_TIMEOUT_MS),
-        });
+        }, env);
         if (res.ok) {
           const body = await res.json();
           const list = Array.isArray(body?.active) ? body.active : [];
@@ -170,12 +169,12 @@ async function postEvent(env, ns, worker, payload) {
   if (!base) return;
   const json = serializeTailPayload(payload);
   try {
-    await fetch(proxyEndpoint(base, "/logs/tail/append"), {
+    await proxyFetch(proxyEndpoint(base, "/logs/tail/append"), {
       method: "POST",
-      headers: withInternalAuth({ "content-type": "application/json" }, env),
+      headers: { "content-type": "application/json" },
       body: JSON.stringify({ ns, worker, json }),
       signal: AbortSignal.timeout(POST_EVENT_TIMEOUT_MS),
-    });
+    }, env);
   } catch {
     // swallow - see comment above.
   }

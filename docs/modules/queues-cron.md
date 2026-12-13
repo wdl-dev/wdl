@@ -43,10 +43,9 @@ Scheduler owns runtime delivery:
   dispatch identities are also revalidated before use. A noncanonical identity makes
   the projection unusable and follows absent-consumer handling, so queued backlog may
   move to the orphan stream.
-- Scheduler defaults to one replica in deployment, and current dispatch paths are
-  multi-replica safe. Extra replicas improve runtime concurrency; Terraform also uses
-  this overlap safety to start a healthy Fargate replacement before draining the old
-  scheduler task.
+- Scheduler defaults to one replica in deployment. Multiple replicas require compatible
+  dispatch protocols, cron semantics and time-zone rules. Extra replicas improve runtime
+  concurrency; Terraform uses start-before-stop replacement for compatible updates.
 
 ## Interfaces
 
@@ -73,6 +72,19 @@ User-facing cron interfaces:
 
 - Wrangler simple form: `[triggers] crons = [...]`
 - Runtime handler: `export default { async scheduled(event, env, ctx) {} }`
+- In `[[triggers.schedules]]`, `timezone` defaults to `UTC`. Use an IANA name
+  supported by both workerd and Scheduler, such as `America/Los_Angeles` or
+  `Asia/Shanghai`. Bare offsets like `+08:00` and unsupported abbreviations like
+  `PST` and `CST` are rejected. For fixed UTC+08:00, use `Etc/GMT-8`.
+- Use `?` only in the day-of-month and day-of-week fields. Use `*` instead in
+  the minute, hour and month fields.
+- Stepped ranges must end within the field's bounds, even if the step skips
+  the endpoint. For odd minutes use `1-59/2`, not `1-60/2`.
+- A single weekday can use `5L` or `5#L`. Weekday ranges and steps require `#L`
+  for last occurrences: use `1-5#L` or `*/2#L`, not `1-5L` or `*/2L`.
+
+Deploy and promote reject violations with `400 invalid_request`. For affected
+retained versions, correct the schedule and deploy a new version.
 
 Internal runtime dispatch interfaces:
 
@@ -124,9 +136,12 @@ Cron uses wall-clock minute slots:
    the next slot before calling runtime. This ordering gives single-fire-per-slot
    behavior and prevents a runtime/network failure from turning into an automatic cron
    retry.
-6. If a ref is stranded in a slot older than the current wall-clock slot, scheduler
-   advances it to the next future slot without firing. Outage or long scheduler downtime
-   therefore skips missed cron events rather than replaying them.
+6. Scheduler verifies the current slot against the cron occurrence under its time-zone
+   rules before firing. A missed slot or a projection that no longer matches is
+   atomically advanced to the next future slot without firing. This skips missed
+   events after downtime and stale projections after time-zone rule updates.
+   Validation uses the same occurrence search as advancement, including DST gap
+   compensation and repeated-hour policy, rather than matching clock fields alone.
 7. The `scheduledTime` sent to runtime is the slot timestamp, not the POST time.
    `cron_queue_lag_ms` measures how late scheduler was relative to that slot.
 
@@ -134,14 +149,27 @@ Cron therefore follows Cloudflare-style best-effort scheduled events: minute ali
 catch-up replay, overlap allowed, and user-handler failure reported as an outcome rather
 than retried by scheduler.
 
-Control and scheduler use the same DST expectations, pinned by
-`tests/fixtures/cron-parity.json`. A fixed local time inside a spring-forward gap
-runs at the first valid time after the gap on that day. A fixed time before the
-gap is not repeated when the gap ends. A repeated fixed local time during
-fall-back runs once, at its first occurrence; interval patterns can run in both
-occurrences of the repeated hour. These timezone rules do not change the
-scheduler's no-catch-up policy for missed slots during an outage. In the
-day-of-week field, both `0L` and `7L` select the last Sunday of the month.
+Control and Scheduler share the cases in `tests/fixtures/cron-parity.json`. A fixed
+local time inside a spring-forward gap runs at the first valid time after the gap
+on that day. A fixed time before the gap is not repeated when the gap ends.
+A repeated fixed local time during fall-back runs once, at its first occurrence;
+interval patterns can run in both occurrences of the repeated hour. These rules
+do not change Scheduler's no-catch-up policy for missed slots during an outage.
+In the day-of-week field, both `0L` and `7L` select the last Sunday of the month, and
+`SUN-SUN` selects Sundays only. In the day-of-month field, `L,LW` selects the last
+calendar day and the last weekday, with one occurrence if they coincide.
+
+Rust Croner uses Jiff with a bundled IANA time-zone database. Scheduler therefore
+does not require operating-system zoneinfo files in its scratch image. Control
+checks names case-insensitively against that database's name list but keeps the
+original spelling in the cron ID. The `control_timezones_match_jiff` test reports
+the replacement module if a Jiff update changes the list.
+Updates to cron semantics or time-zone data can change future UTC firing times
+without changing expressions or generations. Do not overlap Scheduler versions
+that compute different occurrences for the same expression and time zone.
+Follow the [Scheduler rollout procedure](#deployment--rollout-notes). Obsolete
+projections are advanced when visited, without flushing cron definitions or retaining
+a second time-zone database.
 
 Scheduler streams both cron and queue Runtime responses through a fixed 256 KiB body
 limit before JSON parsing. A response over that limit is a cron dispatch error or a
@@ -375,6 +403,29 @@ for loaded worker execution.
 
 ## Deployment / Rollout Notes
 
+If a release changes how Scheduler evaluates cron expressions or time zones,
+pause Scheduler alone. Before upgrading, compare the old and new UTC firing times
+for each affected local cron occurrence near the cutover. Where possible, finish
+the switch before both times or start it after both. Leases are per UTC slot, so
+even without overlapping Scheduler versions, switching between the two times can
+run the same local occurrence twice if it moves later, or skip it if it moves earlier.
+
+On ECS, override the normal start-before-stop rollout:
+
+1. Record the Scheduler count and apply the new image configuration together with
+   `scheduler_desired_count = 0`.
+2. Wait until no Scheduler task is running or pending, all old Scheduler tasks have
+   stopped, and the service selects the new Scheduler revision.
+3. Restore the previous Scheduler count immediately, then verify startup
+   reconciliation and dispatch. Other protocol-compatible services need not finish
+   rolling before Scheduler resumes.
+
+Other services can retain their normal rollout. This Scheduler-only pause delays
+cron, queue, Workflow and DO alarm dispatch; missed cron events are not replayed.
+Use new cron syntax only after both Control and Scheduler support it.
+If a release also changes Scheduler's runtime or backend call protocols, follow its
+reader-before-writer gates before restoring Scheduler.
+
 - Cross-tier queue and cron contract changes follow the reader-before-writer procedure
   in the [infra rollout notes](infra.md#deployment--rollout-notes).
 - Cron discovery index has a one-time backfill path. After
@@ -412,6 +463,9 @@ Representative test anchors:
 ## Known Constraints And Non-Goals
 
 - Cron is minute-aligned and best-effort. There is no missed-fire replay.
+- If a DST gap ends at midnight, Control can skip a fixed time in the gap while
+  Scheduler can project the next midnight if the new day matches. Scheduler owns
+  actual dispatch.
 - Cron overlap is allowed.
 - Queue `max_batch_timeout_ms` is not yet a true aggregation window.
 - Queue `contentType = "v8"` is rejected.

@@ -8,7 +8,7 @@ import {
 } from "runtime-load";
 import { DoRuntimeError } from "do-runtime-protocol";
 import { formatError, logStructured } from "shared-observability";
-import { withInternalAuth } from "shared-internal-auth";
+import { proxyFetch, RedisProxyRedirectError } from "runtime-bindings-proxy";
 import { discardResponseBody } from "shared-respond";
 import { DO_ALARM_SHIM_SOURCE } from "do-runtime-alarm-shim-source";
 import {
@@ -63,10 +63,7 @@ async function loadViaProxyOnce(env, invoke) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), REDIS_PROXY_LOAD_TIMEOUT_MS);
   try {
-    const response = await fetch(url, {
-      headers: withInternalAuth(undefined, env),
-      signal: controller.signal,
-    });
+    const response = await proxyFetch(url, { signal: controller.signal }, env);
     if (!response.ok) {
       await discardResponseBody(response);
       if (response.status === 404) {
@@ -95,6 +92,12 @@ async function loadViaProxyOnce(env, invoke) {
     }
     return decodeRuntimeLoadPayload(await response.arrayBuffer());
   } catch (err) {
+    if (err instanceof RedisProxyRedirectError) {
+      throw new DoRuntimeError(
+        503, "bundle_load_invalid_status", "Redis proxy runtime load returned an unexpected status",
+        { upstreamStatus: err.status }
+      );
+    }
     if (controller.signal.aborted) {
       throw new DoRuntimeError(
         503,

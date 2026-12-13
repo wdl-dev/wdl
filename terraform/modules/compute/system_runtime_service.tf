@@ -48,7 +48,7 @@ resource "aws_ecs_task_definition" "system_runtime" {
       essential   = true
       entryPoint  = ["workerd"]
       command     = ["serve", "-b", "/app/dist/workerd-configs/system-runtime.bin", "--experimental"]
-      stopTimeout = 20
+      stopTimeout = 40
 
       dependsOn = [{
         containerName = "redis-proxy"
@@ -77,6 +77,7 @@ resource "aws_ecs_task_definition" "system_runtime" {
       ]
 
       environment = concat([
+        { name = "WORKERD_SHUTDOWN_DELAY_MS", value = "10000" },
         { name = "REDIS_ADDR", value = local.redis_addr },
         { name = "DATA_REDIS_ADDR", value = local.redis_addr },
         { name = "DATA_REDIS_DB", value = "1" },

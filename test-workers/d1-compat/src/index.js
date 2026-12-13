@@ -129,6 +129,58 @@ async function sqliteValueLimit(env) {
   };
 }
 
+async function cursorRelease(env) {
+  const db = env.DB;
+  await db.exec("CREATE TABLE cursor_probe (id INTEGER PRIMARY KEY, value TEXT)");
+  const inserted = await db.prepare("INSERT INTO cursor_probe(value) VALUES ('value'), ('second') RETURNING id").run();
+  const errors = [];
+  for (const [setup, query] of [
+    [
+      "WITH RECURSIVE rows(n) AS (SELECT 3 UNION ALL SELECT n+1 FROM rows WHERE n<65538) INSERT INTO cursor_probe(id) SELECT n FROM rows",
+      "SELECT id FROM cursor_probe ORDER BY id",
+    ],
+    [
+      "INSERT INTO cursor_probe(id) VALUES (1), (2), (3), (4), (5)",
+      "SELECT zeroblob(4194304) FROM cursor_probe ORDER BY id",
+    ],
+  ]) {
+    await db.exec(setup);
+    try { await db.prepare(query).all(); }
+    catch (error) { errors.push(error.code); }
+    await db.exec("DROP TABLE cursor_probe; CREATE TABLE cursor_probe (id INTEGER PRIMARY KEY, value TEXT)");
+  }
+  const rows = await db.prepare("INSERT INTO cursor_probe(value) VALUES ('next') RETURNING id, value").all();
+  await db.prepare("SELECT * FROM cursor_probe").run();
+  await db.exec("DROP TABLE cursor_probe");
+  return {
+    errors, changes: inserted.meta.changes, lastRowId: inserted.meta.last_row_id,
+    returned: rows.results, returnedChanges: rows.meta.changes,
+  };
+}
+
+async function execSelectDrop(env, separator) {
+  const db = env.DB;
+  await db.exec("CREATE TABLE exec_cursor_probe (id INTEGER PRIMARY KEY); INSERT INTO exec_cursor_probe VALUES (1), (2), (3)");
+  const selected = await db.exec(`SELECT * FROM exec_cursor_probe;${separator}DROP TABLE exec_cursor_probe`);
+  const remaining = await db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name = 'exec_cursor_probe'").first("n");
+  return { selectedCount: selected.count, remaining };
+}
+
+async function execReturningInsert(env, separator) {
+  const db = env.DB;
+  await db.exec("CREATE TABLE exec_cursor_probe (id INTEGER PRIMARY KEY)");
+  const inserted = await db.exec(`INSERT INTO exec_cursor_probe VALUES (1), (2) RETURNING id;${separator}INSERT INTO exec_cursor_probe VALUES (3)`);
+  let rollbackError = null;
+  try {
+    await db.exec("INSERT INTO exec_cursor_probe VALUES (4) RETURNING id; INSERT INTO missing_exec_table VALUES (5)");
+  } catch (error) {
+    rollbackError = error.code;
+  }
+  const rows = await db.prepare("SELECT id FROM exec_cursor_probe ORDER BY id").all();
+  await db.exec("DROP TABLE exec_cursor_probe");
+  return { insertedCount: inserted.count, rollbackError, rows: rows.results };
+}
+
 const worker = {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -138,6 +190,10 @@ const worker = {
     if (op === "batch-error") return Response.json(await batchError(env));
     if (op === "sql-defaults") return Response.json(await sqlDefaults(env));
     if (op === "sqlite-value-limit") return Response.json(await sqliteValueLimit(env));
+    if (op === "cursor-release") return Response.json(await cursorRelease(env));
+    const separator = url.searchParams.has("newline") ? "\n" : " ";
+    if (op === "exec-select-drop") return Response.json(await execSelectDrop(env, separator));
+    if (op === "exec-returning-insert") return Response.json(await execReturningInsert(env, separator));
     return new Response("unknown D1 compat op", { status: 400 });
   },
   get test() {

@@ -52,7 +52,7 @@ import {
   routesKey,
 } from "shared-worker-contract";
 import { errorMessage } from "shared-errors";
-import { diffCrons, nextFireMs, slotMsFor } from "control-cron-index";
+import { diffCrons, nextFireMs, slotMsFor, validateCronFields } from "control-cron-index";
 import { isReservedNs, ROUTES_ALLOWED_RESERVED_NS } from "shared-ns-pattern";
 import { PLATFORM_TIER_RESERVED_NS } from "shared-auth-roles";
 import { queueConsumerKey } from "shared-queue-keys";
@@ -876,6 +876,14 @@ async function readPromoteInitialSnapshot(iso, ns, workerName, newVersion, watch
   const newRoutes = Array.isArray(meta.routes) ? meta.routes : [];
   const workersDev = assertRoutableWorkersDev(meta, newRoutes);
   const newCrons = Array.isArray(meta.crons) ? meta.crons : [];
+  // Retained versions may predate field checks. Kept triggers skip nextFireMs().
+  for (const { cron, timezone } of newCrons) {
+    try {
+      validateCronFields(cron, timezone);
+    } catch (err) {
+      throw new RoutingError(400, "invalid_request", `crons: invalid expression ${JSON.stringify(cron)}: ${errorMessage(err)}`);
+    }
+  }
   const newQueueConsumers = Array.isArray(meta.queueConsumers) ? meta.queueConsumers : [];
   const newExports = Array.isArray(meta.exports) ? meta.exports : [];
   assertDoStorageIdCoherent(meta);

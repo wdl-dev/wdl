@@ -46,6 +46,8 @@ commit boundary.
 - Tenant binding: Durable Object namespace facade in loaded worker env.
 - Native `ctx.storage.sql` supports SQLite R*Tree virtual tables (`rtree`, `rtree_i32`)
   and `rtreecheck()` under the same facet storage and ownership boundaries.
+- A partially consumed SQL cursor can be released with `close()` or `Symbol.dispose`
+  before schema changes. Breaking iteration alone does not release its native query.
 - Bundled workerd applies SQLite's native length limit to `ctx.storage.sql` at a
   nominal `8 MiB`, with a small upstream serialization allowance, for each string,
   BLOB, and encoded row. Exceeding it throws `string or blob too big: SQLITE_TOOBIG`.
@@ -392,9 +394,21 @@ deletable.
   signals, so aborting an explicitly abortable caller `Request` cancels bounded body
   ingestion before owner dispatch. Structured DO RPC continues to cross the custom RPC
   boundary as bounded JSON data rather than a `Request`.
+- For `DurableObjectStub.fetch()`, only the caller's native Fetcher handles redirects.
+  Internal invoke, connect, owner, host actor and facet hops use `redirect: "manual"`.
+  `manual` returns the original redirect status, headers and body. With
+  `fetch_redirect_error` enabled, `error` rejects with `TypeError` even without a
+  `Location` header. Neither mode follows the redirect. `follow` resolves relative
+  locations against the original URL and uses workerd's method and body replay rules
+  on the same binding. This is separate from owner rediscovery.
 - `WEBSOCKET_RECONNECT_DELAYS_MS` and `WEBSOCKET_MAX_BUFFERED_MESSAGES` tune gateway
   backend reconnect budget and queued client-message count without a code rebuild.
   The per-connection queued payload-byte cap is fixed at 32 MiB and is not configurable.
+  Gateway separately caps pending payload bytes in each native outgoing queue at
+  32 MiB in both directions; backpressure overflow closes the session without
+  reconnecting. These payload budgets exclude queue-node overhead, kernel buffers,
+  and total process memory. Calling `close()` does not immediately discard frames
+  already queued by `send()`; they may drain before the peer receives the Close frame.
 - Alarm delivery is at-least-once. Scheduler wakes Workflows; Workflows promotes due
   internal alarm jobs to ready, claims one job under a DB 2 run token, and calls
   do-runtime `/internal/do/alarms/dispatch`. do-runtime constructs a native
@@ -698,8 +712,8 @@ logs do not measure the lifetime of backend WebSocket recovery after the initial
   Backend DO facets are not re-fenced per message after the initial `101`; owner handoff
   safety relies on reconnect/rebind behavior and the owner-side dispatch fences that run
   before a backend facet is created. Gateway retains queued client messages in order
-  across backend reconnects. Terminal closure discards pending messages without
-  per-frame ack/nack.
+  across backend reconnects. Terminal closure discards messages still in the JavaScript
+  reconnect queue without per-frame ack/nack.
 - A cached WebSocket owner may trigger one router rediscovery only through a valid trusted
   same-shard owner hint or a narrow pre-dispatch ownership race. Broad ownership errors
   and unmarked transport failures do not fall back because the final 101 must come from
@@ -712,14 +726,11 @@ logs do not measure the lifetime of backend WebSocket recovery after the initial
 - Renamed/deleted migrations are deferred.
 - Tenant code can terminate the entire do-runtime process by aborting or deleting
   a child facet, or cloning over it, during that child's RPC callback into its
-  parent ([workerd #8285](https://github.com/cloudflare/workerd/pull/8285)).
+  parent ([unmerged workerd proposal #8285](https://github.com/cloudflare/workerd/pull/8285)).
+  That proposal is closed without merging; the limitation remains in the pinned binary.
   This can interrupt other objects hosted in the same process. WDL ownership
   fences do not prevent this native teardown failure; ordinary host-actor facet
   retirement does not use this callback path.
-- Repeated invocation of the same native JSRPC callback created inside
-  `blockConcurrencyWhile()` can stall after its first call, including through WDL
-  Service Bindings ([workerd #8423](https://github.com/cloudflare/workerd/pull/8423)).
-  This is distinct from WDL's JSON-based DO RPC transport.
 - Long handlers still need user-level care; lease-budget watchdogs protect platform
   ownership and narrow failover races, not every storage call or the final SQLite
   commit point.

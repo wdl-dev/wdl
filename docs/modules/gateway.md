@@ -179,8 +179,18 @@ whether a route changed.
   Admission happens before enqueue, and send completion or terminal closure releases
   the charge exactly once. Closure also drops queued payload references without waiting
   for a pending reconnect. Either limit closes both peers with
-  `1013 websocket send buffer full`. This bounds Gateway's JavaScript queue, not native
-  socket buffers or aggregate process memory across sessions.
+  `1013 websocket send buffer full`. The byte budget counts payload retained in
+  Gateway's JavaScript reconnect queue, not queue-node overhead or total memory.
+- Each native outgoing WebSocket queue has a separate 32 MiB pending-payload limit.
+  Before sending in either direction, Gateway checks `bufferedAmount` plus the frame's
+  UTF-8 or binary byte length. For backend-to-client text, `3 * text.length` is a safe
+  UTF-8 byte upper bound: if it fits, admission skips encoding; otherwise it computes
+  the exact byte length. Rejected frames always use exact byte counts in overflow
+  logs. Overflow closes both peers with
+  `1013 websocket send buffer full`, records `outgoing_buffer_overflow`, and does not
+  reconnect. Calling `close()` does not immediately discard frames already queued by
+  `send()`; they may drain before the peer receives the Close frame. These payload
+  budgets exclude queue-node overhead, kernel buffers, and aggregate process memory.
 - After route resolution, Gateway reads the route and session policy projection at
   one Redis linearization point. An initial route mismatch fails with
   `503 gateway_routing_unavailable` before the backend upgrade. This intentionally makes
@@ -220,8 +230,8 @@ whether a route changed.
   does not cross that response boundary automatically. Ordinary Worker and Durable Object
   WebSockets retain bounded transparent reconnect.
 - A `1012` close ends the application session; the client reconnects and repeats its
-  application handshake. Terminal closure discards queued client messages without
-  per-frame ack/nack.
+  application handshake. Terminal closure discards client messages still in the
+  JavaScript reconnect queue without per-frame ack/nack.
 - Gateway-owned WebSocket peers use `arraybuffer` binary delivery so text and binary
   messages can be forwarded without changing their frame type. Tenant WebSocket code
   retains workerd's normal `binaryType` contract.

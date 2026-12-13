@@ -226,8 +226,7 @@ async function proxyFetch(kv, path, init, params) {
     const reason = init?.signal?.aborted ? init.signal.reason : undefined;
     return isRuntimeInfrastructureError(reason) ? reason : null;
   };
-  const response = await fetchProxy(endpoint, init, {
-    env: kv.env,
+  const response = await fetchProxy(endpoint, init, kv.env, {
     failurePrefix: `KV proxy ${path}`,
     // 404 is load-bearing on /kv/get (missing key -> null); no other route
     // returns it. Cancel the body without reading so proxy-side error text

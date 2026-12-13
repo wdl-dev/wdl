@@ -346,6 +346,17 @@ test("D1 compat worker covers blob params raw edges SQL defaults batch error sha
     textAtLimit: 8 * 1024 * 1024,
     textOverLimit: tooBig,
   });
+  assert.deepEqual(await call(ns, "compat", { op: "cursor-release" }), {
+    errors: ["limit-exceeded", "limit-exceeded"],
+    changes: 2, lastRowId: 2, returned: [{ id: 1, value: "next" }], returnedChanges: 1,
+  });
+  assert.deepEqual(await call(ns, "compat", { op: "exec-select-drop" }), {
+    selectedCount: 2, remaining: 0,
+  });
+  assert.deepEqual(await call(ns, "compat", { op: "exec-returning-insert" }), {
+    insertedCount: 2, rollbackError: "sql-error",
+    rows: [{ id: 1 }, { id: 2 }, { id: 3 }],
+  });
 });
 
 test("D1 batch is transactional", async () => {

@@ -9,10 +9,13 @@ async function tracingProbe(ctx, request) {
   const span = ctx.tracing.startSpan("wdl-workerd-compat-probe");
   const setAttributeChained = span.setAttribute("probe", "one") === span;
   const setAttributesChained = span.setAttributes({ second: 2, omitted: undefined }) === span;
+  const arrayAttributesChained = span.setAttributes({ tags: ["one", "two"], counts: [1, 2] }) === span;
   const startSpanPreservesActive = ctx.tracing.getActiveSpan() === previousSpan;
   // The attached buffered tail enables per-invocation ids; WDL never exports spans.
   const startedContext = span.spanContext();
   const invocationContext = previousSpan ? previousSpan.spanContext() : null;
+  const linksChained = span.addLink({ context: startedContext }) === span &&
+    span.addLinks([{ context: startedContext, attributes: { source: "probe" } }]) === span;
   const updateNameChained = span.updateName("wdl-workerd-compat-renamed") === span;
   const setStatusChained = span.setStatus({ code: "ok" }) === span &&
     span.setStatus({ code: "error", message: "workerd compatibility status" }) === span;
@@ -94,6 +97,8 @@ async function tracingProbe(ctx, request) {
     startSpanType: typeof ctx.tracing.startSpan,
     setAttributeChained,
     setAttributesChained,
+    arrayAttributesChained,
+    linksChained,
     startSpanPreservesActive,
     updateNameChained,
     setStatusChained,
@@ -262,6 +267,9 @@ async function modernCryptoProbe() {
     sharedKeyMatches: expected.length > 0 && actual.length === expected.length &&
       actual.every((byte, index) => byte === expected[index]),
     signatureVerified: await crypto.subtle.verify("ML-DSA-44", signing.publicKey, signature, message),
+    xofBytes: await Promise.all(["cSHAKE256", "TurboSHAKE256"].map(async (name) =>
+      (await crypto.subtle.digest({ name, outputLength: 256 }, message)).byteLength
+    )),
   };
 }
 

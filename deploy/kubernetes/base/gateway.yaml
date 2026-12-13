@@ -33,6 +33,7 @@ spec:
         app.kubernetes.io/name: wdl
         app.kubernetes.io/component: gateway
     spec:
+      terminationGracePeriodSeconds: 40
       containers:
         - name: gateway
           image: docker.io/getwdl/wdl-workerd:latest
@@ -45,6 +46,9 @@ spec:
           envFrom:
             - configMapRef:
                 name: wdl-config
+          env:
+            - name: WORKERD_SHUTDOWN_DELAY_MS
+              value: "10000"
           ports:
             - name: http
               containerPort: 8080

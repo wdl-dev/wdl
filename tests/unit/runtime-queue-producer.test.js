@@ -190,6 +190,16 @@ test("QueueProducer.send uses deliveryDelaySeconds unless delaySeconds is explic
   });
 });
 
+test("QueueProducer.send rejects a proxy redirect without resending", async () => {
+  /** @type {Array<{url: string, init: RequestInit}>} */
+  const calls = [];
+  await withRecordingFetch(calls, async () => {
+    await assert.rejects(makeQueue().send("hello"), /unexpected status 307/);
+  }, { response: Response.redirect("https://unexpected.invalid/queue", 307) });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].init.redirect, "manual");
+});
+
 test("QueueProducer.send rejects invalid delaySeconds before fetch", async () => {
   /** @type {QueueFetchCall[]} */
   const calls = [];

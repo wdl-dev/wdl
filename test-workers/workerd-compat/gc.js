@@ -1,10 +1,28 @@
 // Copyright (c) 2026 Cloudflare, Inc.
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 // https://opensource.org/licenses/Apache-2.0
-// ALS case adapted from workerd's als-gc-test.js.
+// Adapted from workerd's als-gc-test.js and socket-disconnect-gc-test.js.
 
 import { strictEqual } from "node:assert";
 import { AsyncLocalStorage } from "node:async_hooks";
+
+export default {
+  async connect() {
+    // Let open complete and clear temporary references before the peer disconnects.
+    for (let i = 0; i < 2; i++) {
+      await scheduler.wait(1);
+      gc();
+    }
+  },
+};
+
+export const socketClosedSurvivesCollection = {
+  async test(_controller, env) {
+    const { opened, closed } = env.SELF.connect("localhost:1");
+    await opened;
+    await closed;
+  },
+};
 
 async function assertCyclesCollected(label, allocate) {
   const count = 40;

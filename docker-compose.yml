@@ -243,8 +243,10 @@ services:
     entrypoint: ["workerd"]
     command:
       ["serve", "-b", "/app/dist/workerd-configs/user-runtime-local.bin", "--experimental"]
+    stop_grace_period: 40s
     environment:
       <<: [*internal-auth-env, *ai-runtime-env]
+      WORKERD_SHUTDOWN_DELAY_MS: "10000"
       REDIS_PROXY_URL: ${USER_RUNTIME_REDIS_PROXY_URL:-http://redis-proxy-user:7070}
       D1_QUERY_TIMEOUT_MS: "3000"
       # Must resolve from the browser (not from inside the container) —
@@ -284,8 +286,10 @@ services:
     entrypoint: ["workerd"]
     command:
       ["serve", "-b", "/app/dist/workerd-configs/system-runtime-local.bin", "--experimental"]
+    stop_grace_period: 40s
     environment:
       <<: [*internal-auth-env, *secret-envelope-env, *ai-runtime-env]
+      WORKERD_SHUTDOWN_DELAY_MS: "10000"
       AI_REQUEST_MAX_IN_FLIGHT: "32"
       AI_STREAM_MAX_IN_FLIGHT: "16"
       AI_WS_MAX_SESSIONS: "8"
@@ -405,9 +409,11 @@ services:
     entrypoint: ["workerd"]
     command:
       ["serve", "-b", "/app/dist/workerd-configs/gateway-local.bin"]
+    stop_grace_period: 40s
     ports:
       - "${WDL_GATEWAY_HOST_PORT:-8080}:8080"
     environment:
+      WORKERD_SHUTDOWN_DELAY_MS: "10000"
       PLATFORM_DOMAIN: workers.local
       REDIS_ADDR: redis:6379
       # Gateway short-circuits this host → env.CONTROL (system-runtime:8082).

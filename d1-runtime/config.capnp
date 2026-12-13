@@ -1,6 +1,8 @@
 using Workerd = import "/workerd/workerd.capnp";
 
 const config :Workerd.Config = (
+  # Keep native telemetry off even when the process receives OTEL_* variables.
+  tracing = (),
   services = [
     (name = "d1-runtime", worker = .d1RuntimeWorker),
     # Durable Object SQL state must use persistent localDisk storage. Do not

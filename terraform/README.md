@@ -201,6 +201,9 @@ procedure. In particular, the
 requires affected-surface quiescence, old-participant drain, preservation-based
 offline migration, and a coordinated startup sequence. Updating image references
 or forcing a rolling deployment does not perform those steps.
+Changes to cron semantics or time-zone rules also need a
+[Scheduler-only zero-capacity rollout](../docs/modules/queues-cron.md#deployment--rollout-notes)
+to avoid old and new rules dispatching different slots concurrently.
 
 ## Services
 
@@ -247,8 +250,8 @@ The ECS cluster enables both `FARGATE` and `FARGATE_SPOT` capacity providers:
   temporary replacement capacity without waiting for fixed EC2 host headroom.
   This is for protocol-compatible updates, not the schema-3 maintenance path above.
 - D1/DO hand ownership over through supervisor drain and owner fencing. Scheduler
-  dispatch paths are multi-replica safe under compatible protocols, so its default
-  single replica can overlap its replacement without a scheduling gap.
+  replicas can overlap without a scheduling gap when dispatch protocols, cron
+  semantics and time-zone rules agree.
 - D1, DO, and scheduler keep Availability Zone rebalancing disabled. This prevents
   unrelated service rebalancing from relocating stateful owners or the control loop;
   it does not serialize an explicit rolling deployment.

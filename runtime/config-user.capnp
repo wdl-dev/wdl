@@ -6,6 +6,8 @@ using Workerd = import "/workerd/workerd.capnp";
 # through `internal-network`.
 
 const config :Workerd.Config = (
+  # Keep native telemetry off even when the process receives OTEL_* variables.
+  tracing = (),
   services = [
     (name = "loader", worker = .loaderWorker),
     (name = "tail-worker", worker = .tailWorker),
@@ -131,8 +133,10 @@ const loaderWorker :Workerd.Worker = (
   compatibilityDate = "2026-04-24",
   # service_binding_extra_handlers exposes stub.queue()/scheduled() on
   # Fetcher stubs returned by workerLoader.get(). enable_request_signal lets
-  # binding-scoped host readers observe caller disconnects. Runtime-only flags.
-  compatibilityFlags = ["nodejs_compat", "service_binding_extra_handlers", "enable_request_signal"],
+  # binding-scoped host readers observe caller disconnects. fetch_redirect_error
+  # lets the forwarding host deserialize opted-in Request arguments/results.
+  # These host flags do not change loaded workers' compatibility settings.
+  compatibilityFlags = ["nodejs_compat", "service_binding_extra_handlers", "enable_request_signal", "fetch_redirect_error"],
   globalOutbound = "internal-network",
   bindings = [
     (name = "SERVICE_NAME", text = "user-runtime"),

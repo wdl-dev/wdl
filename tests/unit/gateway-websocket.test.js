@@ -31,6 +31,8 @@ class FakeWebSocket {
   constructor(name) {
     this.name = name;
     this.binaryType = "blob";
+    this.bufferedAmount = 0;
+    this.autoDrain = true;
     /** @type {unknown[]} */
     this.sent = [];
     /** @type {{ code: number, reason: string } | null} */
@@ -94,8 +96,15 @@ class FakeWebSocket {
     if (this.sendError) throw this.sendError;
     if (this.closed) throw new Error(`${this.name} is closed`);
     if (!this.accepted) throw new TypeError(`${this.name} is not accepted`);
+    this.bufferedAmount += typeof data === "string"
+      ? Buffer.byteLength(data)
+      : /** @type {ArrayBuffer | ArrayBufferView} */ (data).byteLength;
     (this.peer || this).sent.push(data);
+    if (this.autoDrain) this.drain();
   }
+
+  /** @param {number} [bytes] */
+  drain(bytes = this.bufferedAmount) { this.bufferedAmount -= bytes; }
 
   /** @param {number} [code] @param {string} [reason] */
   close(code = undefined, reason = undefined) {
@@ -1222,6 +1231,212 @@ test("gateway websocket proxy refunds its byte budget after ordered sends", asyn
   downstream.dispatch("close", { code: 1000, reason: "done" });
   assert.equal(buffered, 0);
 });
+
+test("gateway websocket forwards long downstream text without encoding when its UTF-8 upper bound fits", async () => {
+  const upstream = new FakeWebSocket("upstream");
+  const response = proxyGatewayWebSocket(
+    websocketResponse(upstream),
+    async () => { throw new Error("not used"); },
+    null
+  );
+  const downstream = /** @type {FakeWebSocket} */ (/** @type {any} */ (lastPair)[1]);
+  downstream.autoDrain = false;
+  const cap = 32 * 1024 * 1024;
+  const frames = [
+    "a".repeat(1024),
+    "\u4e2d".repeat(1024),
+    "\ud83d\ude00".repeat(512),
+    "\ud800".repeat(1024),
+  ];
+  let encodes = 0;
+  let sent = 0;
+  await withMockedProperty(TextEncoder.prototype, "encode", () => {
+    encodes += 1;
+    throw new Error("safe upper-bound admission must not encode text");
+  }, () => {
+    for (const data of frames) {
+      for (const bufferedBytes of [0, cap - 3 * data.length]) {
+        downstream.bufferedAmount = bufferedBytes;
+        upstream.dispatch("message", { data });
+        sent += 1;
+        assert.equal(responseWebSocket(response).sent.length, sent);
+        assert.equal(responseWebSocket(response).sent.at(-1), data);
+        assert.equal(downstream.bufferedAmount, bufferedBytes + Buffer.byteLength(data));
+        assert.equal(responseWebSocket(response).closed, null);
+      }
+    }
+  });
+  assert.equal(encodes, 0);
+  downstream.dispatch("close", { code: 1000, reason: "done" });
+});
+
+test("gateway websocket measures long downstream text exactly near the cap and in overflow logs", async () => {
+  for (const data of ["a".repeat(1024), "a\u4e2d\ud83d\ude00\ud800".repeat(128)]) {
+    const upstream = new FakeWebSocket("upstream");
+    /** @type {Array<{ level: string, event: string, fields: Record<string, unknown> }>} */
+    const events = [];
+    const response = proxyGatewayWebSocket(
+      websocketResponse(upstream),
+      async () => { throw new Error("not used"); },
+      null,
+      {
+        recordEvent: (/** @type {string} */ level, /** @type {string} */ event, /** @type {Record<string, unknown>} */ fields) => {
+          events.push({ level, event, fields });
+        },
+      }
+    );
+    const downstream = /** @type {FakeWebSocket} */ (/** @type {any} */ (lastPair)[1]);
+    downstream.autoDrain = false;
+    const cap = 32 * 1024 * 1024;
+    const bytes = Buffer.byteLength(data);
+    downstream.bufferedAmount = cap - bytes;
+    const originalEncode = TextEncoder.prototype.encode;
+    let frameEncodes = 0;
+    await withMockedProperty(TextEncoder.prototype, "encode", /** @this {TextEncoder} */ function (/** @type {string} */ value) {
+      if (value === data) frameEncodes += 1;
+      return Reflect.apply(originalEncode, this, [value]);
+    }, () => {
+      upstream.dispatch("message", { data });
+      assert.equal(frameEncodes, 1);
+      assert.equal(downstream.bufferedAmount, cap);
+      assert.equal(responseWebSocket(response).closed, null);
+      downstream.drain(bytes - 1);
+      upstream.dispatch("message", { data });
+      assert.equal(frameEncodes, 2);
+    });
+    assert.deepEqual(responseWebSocket(response).sent, [data]);
+    assert.equal(downstream.bufferedAmount, cap - bytes + 1);
+    assert.deepEqual(responseWebSocket(response).closed, { code: 1013, reason: "websocket send buffer full" });
+    assert.deepEqual(upstream.closed, responseWebSocket(response).closed);
+    assert.deepEqual(events, [{
+      level: "warn",
+      event: "websocket_outgoing_buffer_overflow",
+      fields: { destination: "downstream", buffered_bytes: cap - bytes + 1, frame_bytes: bytes },
+    }]);
+  }
+});
+
+for (const destination of ["upstream", "downstream"]) {
+  test(`gateway websocket bounds the native ${destination} queue independently and releases on overflow`, async () => {
+    const upstream = new FakeWebSocket("upstream");
+    const cap = 32 * 1024 * 1024;
+    let connects = 0;
+    let buffered = 0;
+    let active = 0;
+    let unregistered = 0;
+    /** @type {string[]} */
+    const outcomes = [];
+    /** @type {string[]} */
+    const sessions = [];
+    /** @type {Array<{ event: string, fields: Record<string, unknown> }>} */
+    const events = [];
+    const response = proxyGatewayWebSocket(
+      websocketResponse(upstream),
+      async () => { connects += 1; throw new Error("must not reconnect"); },
+      (/** @type {string} */ outcome) => outcomes.push(outcome),
+      {
+        adjustBufferedMessages: (/** @type {number} */ delta) => { buffered += delta; },
+        adjustConnections: (/** @type {string} */ state, /** @type {number} */ delta) => {
+          if (state === "active") active += delta;
+        },
+        recordEvent: (/** @type {string} */ _level, /** @type {string} */ event, /** @type {Record<string, unknown>} */ fields) => {
+          events.push({ event, fields });
+        },
+        recordSessionLifetime: (/** @type {number} */ _ms, /** @type {string} */ outcome) => sessions.push(outcome),
+      },
+      { registerLifecycle: () => () => { unregistered += 1; } }
+    );
+    const downstream = /** @type {any} */ (lastPair)[1];
+    const target = destination === "upstream" ? upstream : downstream;
+    const source = destination === "upstream" ? downstream : upstream;
+    const sent = destination === "upstream" ? upstream.sent : responseWebSocket(response).sent;
+    target.autoDrain = false;
+    const binary = new ArrayBuffer(cap - 3);
+
+    for (let cycle = 0; cycle < 2; cycle += 1) {
+      source.dispatch("message", { data: binary });
+      await waitFor(() => sent.length === cycle * 2 + 1);
+      source.dispatch("message", { data: "\u4e2d" });
+      await waitFor(() => sent.length === cycle * 2 + 2 && buffered === 0);
+      assert.equal(target.bufferedAmount, cap);
+      assert.equal(responseWebSocket(response).closed, null);
+      if (cycle === 0) target.drain();
+    }
+    // A full native queue does not consume the other destination's budget.
+    target.dispatch("message", { data: "opposite" });
+    await waitFor(() => buffered === 0);
+    assert.equal(responseWebSocket(response).closed, null);
+    assert.equal(target.bufferedAmount, cap);
+
+    target.drain(1);
+    if (destination === "downstream") downstream.dispatch("message", { data: "pending" });
+    source.dispatch("message", { data: "\u00e9" });
+    if (destination === "upstream") downstream.dispatch("message", { data: "pending" });
+    await waitFor(() => responseWebSocket(response).closed !== null);
+    assert.equal(sent.length, 4, "the one-byte overshoot and queued tail must not be sent");
+    assert.equal(target.bufferedAmount, cap - 1);
+    const closed = { code: 1013, reason: "websocket send buffer full" };
+    assert.deepEqual(upstream.closed, closed);
+    assert.deepEqual(responseWebSocket(response).closed, closed);
+    assert.deepEqual(events, [{
+      event: "websocket_outgoing_buffer_overflow",
+      fields: { destination, buffered_bytes: cap - 1, frame_bytes: 2 },
+    }]);
+    assert.deepEqual(outcomes, ["established", "outgoing_buffer_overflow"]);
+    assert.deepEqual(sessions, ["outgoing_buffer_overflow"]);
+    assert.equal(buffered, 0);
+    assert.equal(active, 0);
+    assert.equal(unregistered, 1);
+
+    upstream.dispatch("error");
+    upstream.dispatch("close", { code: 1011, reason: "late failure" });
+    downstream.dispatch("close", closed);
+    source.dispatch("message", { data: "after-close" });
+    await delay(120);
+    assert.equal(connects, 0);
+    assert.equal(sent.length, 4);
+    assert.equal(sessions.length, 1);
+    assert.equal(unregistered, 1);
+    assert.equal(buffered, 0);
+    assert.equal(upstream.closeCalls.length, 1);
+  });
+}
+
+for (const failure of ["close", "send"]) {
+  test(`gateway websocket checks the replacement native queue after an upstream ${failure} failure`, async () => {
+    const upstream = new FakeWebSocket("upstream");
+    const replacement = new FakeWebSocket("replacement");
+    replacement.bufferedAmount = 32 * 1024 * 1024 - 2;
+    let connects = 0;
+    let buffered = 0;
+    /** @type {string[]} */
+    const outcomes = [];
+    const response = proxyGatewayWebSocket(
+      websocketResponse(upstream),
+      async () => { connects += 1; return websocketResponse(replacement); },
+      (/** @type {string} */ outcome) => outcomes.push(outcome),
+      { adjustBufferedMessages: (/** @type {number} */ delta) => { buffered += delta; } },
+      { reconnectDelaysMs: [0] }
+    );
+    if (failure === "close") upstream.dispatch("close", { code: 1011, reason: "restart" });
+    else upstream.sendError = new Error("failed write");
+    const downstream = /** @type {any} */ (lastPair)[1];
+    downstream.dispatch("message", { data: "\u4e2d" });
+    downstream.dispatch("message", { data: "pending" });
+    await waitFor(() => responseWebSocket(response).closed !== null);
+    assert.deepEqual(replacement.closed, { code: 1013, reason: "websocket send buffer full" });
+    assert.deepEqual(responseWebSocket(response).closed, replacement.closed);
+    assert.deepEqual(replacement.sent, []);
+    assert.equal(buffered, 0);
+    assert.equal(outcomes.at(-1), "outgoing_buffer_overflow");
+    assert.equal(outcomes.includes("reconnect_failed"), false);
+    replacement.dispatch("error");
+    replacement.dispatch("close", { code: 1011, reason: "late failure" });
+    await delay(120);
+    assert.equal(connects, 1);
+    assert.equal(buffered, 0);
+  });
+}
 
 test("gateway websocket proxy charges UTF-8 and in-flight bytes and drops them on overflow", async () => {
   const upstream1 = new FakeWebSocket("upstream1");

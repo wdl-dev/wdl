@@ -1,8 +1,7 @@
 use std::str::FromStr;
 
-use chrono::{TimeZone, Utc};
-use chrono_tz::Tz;
 use croner::Cron;
+use jiff::{Timestamp, tz::TimeZone};
 
 use crate::{SchedulerError, SchedulerResult};
 
@@ -26,27 +25,37 @@ pub(crate) fn lease_key(slot_ms: i64, reference: &str) -> String {
     format!("cron-lease:{slot_ms}:{reference}")
 }
 
-pub(crate) fn next_fire_ms(cron: &str, timezone: &str, after_ms: i64) -> SchedulerResult<i64> {
-    let schedule =
-        Cron::from_str(cron).map_err(|err| SchedulerError::internal_error(err.to_string()))?;
-    let tz: Tz = timezone
-        .parse()
-        .map_err(|_| SchedulerError::internal_error(format!("invalid timezone {timezone}")))?;
-    let utc = Utc
-        .timestamp_millis_opt(after_ms)
-        .single()
-        .ok_or_else(|| SchedulerError::internal_error(format!("invalid timestamp {after_ms}")))?;
-    let local = utc.with_timezone(&tz);
-    let next = schedule
-        .find_next_occurrence(&local, false)
-        .map_err(|err| SchedulerError::internal_error(err.to_string()))?;
-    Ok(next.with_timezone(&Utc).timestamp_millis())
+pub(super) struct CronSchedule {
+    expression: Cron,
+    timezone: TimeZone,
+}
+
+impl CronSchedule {
+    pub(super) fn parse(cron: &str, timezone: &str) -> SchedulerResult<Self> {
+        let expression =
+            Cron::from_str(cron).map_err(|err| SchedulerError::internal_error(err.to_string()))?;
+        let timezone = TimeZone::get(timezone)
+            .map_err(|_| SchedulerError::internal_error(format!("invalid timezone {timezone}")))?;
+        Ok(Self {
+            expression,
+            timezone,
+        })
+    }
+
+    pub(super) fn next_fire_ms(&self, after_ms: i64) -> SchedulerResult<i64> {
+        let local = Timestamp::from_millisecond(after_ms)
+            .map_err(|_| SchedulerError::internal_error(format!("invalid timestamp {after_ms}")))?
+            .to_zoned_datetime(self.timezone.clone());
+        let next = self
+            .expression
+            .find_next_occurrence(&local, false)
+            .map_err(|err| SchedulerError::internal_error(err.to_string()))?;
+        Ok(next.timestamp().as_millisecond())
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use chrono::Timelike;
-
     use super::*;
     use crate::cron::reference::ref_for;
     use crate::test_fixtures::scheduler_projection_contract;
@@ -58,7 +67,7 @@ mod tests {
         cron: String,
         timezone: String,
         after_ms: i64,
-        next_ms: i64,
+        next_ms: Option<i64>,
     }
 
     #[test]
@@ -85,13 +94,40 @@ mod tests {
 
     #[test]
     fn next_fire_handles_timezone() {
-        let after = Utc
-            .with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
+        let after = Timestamp::from_str("2026-01-01T00:00:00Z")
             .unwrap()
-            .timestamp_millis();
-        let next = next_fire_ms("0 9 * * *", "Asia/Shanghai", after).unwrap();
-        let next_utc = Utc.timestamp_millis_opt(next).unwrap();
+            .as_millisecond();
+        let schedule = CronSchedule::parse("0 9 * * *", "Asia/Shanghai").unwrap();
+        let next = schedule.next_fire_ms(after).unwrap();
+        let next_utc = Timestamp::from_millisecond(next)
+            .unwrap()
+            .to_zoned_datetime(TimeZone::UTC);
         assert_eq!(next_utc.hour(), 1);
+    }
+
+    #[test]
+    fn next_fire_rejects_invalid_timezone_and_timestamp() {
+        assert!(CronSchedule::parse("* * * * *", "Not/AZone").is_err());
+        let schedule = CronSchedule::parse("* * * * *", "UTC").unwrap();
+        assert!(schedule.next_fire_ms(i64::MAX).is_err());
+        assert!(schedule.next_fire_ms(i64::MIN).is_err());
+    }
+
+    #[test]
+    fn control_timezones_match_jiff() {
+        let mut names: Vec<_> = jiff::tz::db()
+            .available()
+            .map(|name| name.as_str().to_ascii_lowercase())
+            .collect();
+        names.sort_unstable();
+        let module = format!(
+            "// Generated from Scheduler's bundled Jiff database; see control_timezones_match_jiff.\nexport default new Set({});",
+            serde_json::to_string_pretty(&names).unwrap()
+        );
+        assert!(
+            include_str!("../../../../shared/cron-timezones.js").trim_end() == module,
+            "Refresh shared/cron-timezones.js with the following module:\n{module}"
+        );
     }
 
     #[test]
@@ -100,12 +136,17 @@ mod tests {
             serde_json::from_str(include_str!("../../../../tests/fixtures/cron-parity.json"))
                 .expect("cron parity fixture must parse");
         for case in cases {
-            assert_eq!(
-                next_fire_ms(&case.cron, &case.timezone, case.after_ms).unwrap(),
-                case.next_ms,
-                "{}",
-                case.id
-            );
+            let schedule = CronSchedule::parse(&case.cron, &case.timezone);
+            if let Some(expected) = case.next_ms {
+                assert_eq!(
+                    schedule.unwrap().next_fire_ms(case.after_ms).unwrap(),
+                    expected,
+                    "{}",
+                    case.id
+                );
+            } else {
+                assert!(schedule.is_err(), "{} should fail to parse", case.id);
+            }
         }
     }
 }

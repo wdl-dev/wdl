@@ -1,8 +1,8 @@
 /*
- * The experimental flags mirror workerd v1.20261116.1
- * src/workerd/io/compatibility-date.capnp. Refresh them on every workerd pin
- * bump from an upstream source checkout:
+ * Refresh the maximum date and experimental flags together from the pinned
+ * workerd tag. The maximum is a build input, not a fixed release-date offset.
  *
+ * cat /path/to/workerd/src/workerd/io/maximum-compatibility-date.txt
  * node scripts/extract-workerd-experimental-compat-flags.mjs \
  *   /path/to/workerd/src/workerd/io/compatibility-date.capnp
  *
@@ -11,7 +11,8 @@
  * upstream mirror data.
  */
 
-export const WORKERD_EXPERIMENTAL_COMPAT_FLAGS_SOURCE_VERSION = "1.20261116.1";
+export const WORKERD_COMPAT_SOURCE_VERSION = "1.20261210.1";
+export const MAX_WORKER_COMPATIBILITY_DATE = "2026-12-24";
 
 // WDL supports one forward-only dynamic-worker compatibility surface. Static
 // platform workers keep their independently pinned workerd service dates.
@@ -36,6 +37,7 @@ export const WORKERD_EXPERIMENTAL_COMPAT_FLAGS = Object.freeze([
   "allow_insecure_inefficient_logged_eval",
   "auto_inject_python_workers",
   "cache_reload_enabled",
+  "connect_handler_immediate_tls",
   "connect_handler_starttls",
   "connect_pass_through",
   "d1_binding_jsrpc",
@@ -51,7 +53,9 @@ export const WORKERD_EXPERIMENTAL_COMPAT_FLAGS = Object.freeze([
   "experimental",
   "expose_draining_reader",
   "expose_serialization_test_class",
+  "import_defer",
   "increase_websocket_message_size",
+  "internal_new_http_client",
   "js_rpc",
   "kv_direct_binding",
   "memory_cache_delete",
@@ -62,7 +66,6 @@ export const WORKERD_EXPERIMENTAL_COMPAT_FLAGS = Object.freeze([
   "python_zstd_snapshot",
   "r2_binding_jsrpc",
   "replica_routing",
-  "rpc_dispose_cancels_call",
   "rtti_api",
   "service_binding_extra_handlers",
   "spec_compliant_property_attributes",

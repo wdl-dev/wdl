@@ -3,9 +3,10 @@
 
 import { bundleToWorkerCode } from "runtime-lib";
 import { formatError } from "shared-observability";
-import { withInternalAuth } from "shared-internal-auth";
 import {
+  RedisProxyRedirectError,
   proxyEndpoint,
+  proxyFetch,
   requireRedisProxyBaseUrl,
   serviceNameFromEnv,
 } from "runtime-bindings-proxy";
@@ -172,14 +173,9 @@ async function loadViaProxy(env, ns, worker, version) {
     REDIS_PROXY_LOAD_TIMEOUT_MS
   );
   try {
-    const res = await fetch(url, {
-      headers: withInternalAuth(undefined, env),
-      signal: controller.signal,
+    const res = await proxyFetch(url, { signal: controller.signal }, env, {
+      failurePrefix: "Redis proxy runtime load",
     });
-    if (!res.ok) {
-      await discardResponseBody(res);
-      throw new Error(`Redis proxy runtime load failed with ${res.status}`);
-    }
     const contentType = res.headers.get("content-type") || "";
     if (!runtimeLoadContentTypeMatches(contentType)) {
       await discardResponseBody(res);
@@ -244,7 +240,7 @@ export function createLoaderCallback({ requestId, env, ctx, ns, worker, version,
         break;
       } catch (err) {
         lastErr = err;
-        if (attempt === 3) break;
+        if (attempt === 3 || err instanceof RedisProxyRedirectError) break;
         maybeLog("warn", "bundle_load_proxy_retry", {
           request_id: requestId, worker_id: workerId, attempt,
           ...formatError(err),

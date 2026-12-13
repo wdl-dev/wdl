@@ -10,6 +10,50 @@ Valkey, object storage, load balancers, DNS, certificates, and persistent volume
 classes should be provisioned by Terraform, Pulumi, Crossplane, or the cloud
 provider's native tooling.
 
+## Requirements And Shutdown
+
+The base requires Kubernetes 1.29 or newer with the `SidecarContainers` feature
+gate enabled (enabled by default since 1.29, stable since 1.33). User and System
+run `redis-proxy` as a [native restartable init sidecar](https://kubernetes.io/docs/concepts/workloads/pods/sidecar-containers/)
+with `restartPolicy: Always`. Its startup probe gates workerd startup, and
+Kubernetes keeps it running until workerd stops. Keep this placement in overlays:
+ordinary app containers have no SIGTERM ordering.
+
+Gateway, User, and System set `WORKERD_SHUTDOWN_DELAY_MS=10000` on the workerd
+process and `terminationGracePeriodSeconds: 40` on the Pod. The first SIGTERM
+keeps workerd serving for 10 seconds while endpoint removal propagates, then
+starts its native connection drain; a second SIGTERM skips the remaining delay.
+Use a workerd image that supports this environment variable. No shell sleep,
+`preStop` hook, or WDL shutdown endpoint is involved. The 40-second Pod grace is
+a total upper budget, not a guarantee of graceful exit. If an overlay raises
+the delay, raise the total grace too. Open WebSockets can consume the full grace;
+neither stream completion nor delivery of a Close frame is guaranteed. WDL's
+health endpoints do not signal the native delay state.
+
+`redis-proxy` has no SIGTERM handler; as container PID 1 it can remain alive until
+the platform sends SIGKILL. Native sidecar ordering does not add graceful proxy
+cleanup. Before changing proxy exit behavior, establish workerd-before-proxy
+shutdown ordering for DO's ordinary Kubernetes sidecar.
+
+D1 and DO do not set this delay: their supervisors own drain, lease handoff,
+and child-process termination.
+
+## Upgrading Images
+
+Pin both `wdl-workerd` and `wdl-rust` to the target release's immutable tags or
+digests in the overlay before applying it. With `:latest`, reapplying an unchanged
+Pod template does not trigger a rollout. [`imagePullPolicy: Always`][pull-policy]
+only checks the image when a container starts.
+
+If keeping `:latest`, use `kubectl rollout restart` for each unchanged WDL
+workload: the Gateway, User, System, Scheduler and Workflows Deployments and the
+D1 and DO StatefulSets. Keep Scheduler's `Recreate` strategy and follow the
+[cron cutover guidance](../../docs/modules/queues-cron.md#deployment--rollout-notes).
+Wait for `kubectl rollout status` on each workload, then verify the running image
+digests in both `status.containerStatuses` and `status.initContainerStatuses`.
+
+[pull-policy]: https://kubernetes.io/docs/concepts/containers/images/#image-pull-policy
+
 ## Layout
 
 - `base/` defines reusable Deployments, StatefulSets, Services, and PVCs.

@@ -10,6 +10,8 @@ using Workerd = import "/workerd/workerd.capnp";
 # boundary vs user-runtime's allow=["public"]-only `public-network`.
 
 const config :Workerd.Config = (
+  # Keep native telemetry off even when the process receives OTEL_* variables.
+  tracing = (),
   services = [
     (name = "loader", worker = .loaderWorker),
     (name = "control", worker = .controlWorker),
@@ -130,7 +132,8 @@ const loaderWorker :Workerd.Worker = (
     (name = "@wdl-dev/aws-sigv4",    esModule = embed "../shared/vendor/aws-sigv4.js"),
   ],
   compatibilityDate = "2026-04-24",
-  compatibilityFlags = ["nodejs_compat", "service_binding_extra_handlers", "enable_request_signal"],
+  # Service RPC forwards Request values under the receiving host's flags.
+  compatibilityFlags = ["nodejs_compat", "service_binding_extra_handlers", "enable_request_signal", "fetch_redirect_error"],
   globalOutbound = "network",
   bindings = [
     (name = "SERVICE_NAME", text = "system-runtime"),
@@ -245,6 +248,7 @@ const controlWorker :Workerd.Worker = (
     (name = "shared-auth-roles",     esModule = embed "../shared/auth-roles.js"),
     (name = "shared-worker-contract",        esModule = embed "../shared/worker-contract.js"),
     (name = "shared-cron-time",      esModule = embed "../shared/cron-time.js"),
+    (name = "cron-timezones.js",     esModule = embed "../shared/cron-timezones.js"),
     (name = "shared-assets-token",   esModule = embed "../shared/assets-token.js"),
     (name = "shared-sql-splitter",   esModule = embed "../shared/sql-splitter.js"),
     (name = "shared-queue-keys",     esModule = embed "../shared/queue-keys.js"),
@@ -277,7 +281,6 @@ const controlWorker :Workerd.Worker = (
     (name = "runtime-workflows-client-source", text = embed "workflows-client.js"),
     (name = "runtime-ai-client-source", text = embed "ai-client.js"),
     (name = "do-runtime-alarm-shim-source", esModule = embed "../do-runtime/alarm-shim-source.js"),
-    (name = "wdl-package-json-source", text = embed "../package.json"),
     (name = "wdl-version-source", text = embed "../VERSION"),
     (name = "runtime-r2-utils",      esModule = embed "r2-utils.js"),
     # Pre-bundled via `npm run build:vendor`; workerd embed can't walk node_modules.

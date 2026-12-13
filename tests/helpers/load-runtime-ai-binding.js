@@ -75,7 +75,6 @@ const mod = await importRepositoryModule("runtime/bindings/ai.js", [
   [/from "shared-ai-runtime-config";/, `from ${JSON.stringify(repositoryFileUrl("shared/ai-runtime-config.js"))};`],
   [/from "shared-bounded-body";/, `from ${JSON.stringify(repositoryFileUrl("shared/bounded-body.js"))};`],
   [/from "shared-errors";/, `from ${JSON.stringify(repositoryFileUrl("shared/errors.js"))};`],
-  [/from "shared-internal-auth";/, `from ${JSON.stringify(repositoryFileUrl("shared/internal-auth.js"))};`],
   [/from "shared-observability";/, `from ${JSON.stringify(observabilityUrl)};`],
   [/from "shared-respond";/, `from ${JSON.stringify(repositoryFileUrl("shared/respond.js"))};`],
   [/from "shared-utf8";/, `from ${JSON.stringify(repositoryFileUrl("shared/utf8.js"))};`],

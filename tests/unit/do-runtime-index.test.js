@@ -975,6 +975,7 @@ test("do-runtime connect strips tenant owner hint control markers", async () => 
   const [{ init }] = /** @type {any[]} */ (
     /** @type {any} */ (globalThis).__doIndexHostFetches
   );
+  assert.equal(init.redirect, "manual");
   assert.equal(new Headers(init.headers).get("x-wdl-do-restart-sequence"), null);
   assert.equal(await response.text(), "maintenance");
 });

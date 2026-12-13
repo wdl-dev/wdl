@@ -259,14 +259,21 @@ non-streaming response, 32 MiB SSE response, 1 MiB SSE frame, 1 MiB WebSocket fr
 and 64 MiB of charged frames per WebSocket direction. The 1 MiB request bound applies
 both to tenant ingress and to the final provider JSON after model replacement. HTTP
 container depth is checked on the bounded JSON text before `JSON.parse()` materializes
-the object graph. The WebSocket session ceiling bounds cumulative use; workerd exposes
-no JavaScript queued-byte or backpressure signal, so it is not a process-memory guarantee
-for already queued sends. Client frames charge the larger of accepted bytes and
+the object graph. The WebSocket session ceiling bounds cumulative use, not simultaneous
+queued bytes. Client frames charge the larger of accepted bytes and
 model-pinned forwarded bytes; provider frames charge accepted bytes. At the default
 session count, `32 * 64 MiB` per direction is a theoretical cumulative acceptance
 envelope before lifecycle closures, not reserved memory or a measured native queue
 size. Operators must size or override the session pool for their runtime memory and
 traffic distribution.
+Each destination has a separate 32 MiB pending-payload cap in its native outgoing
+queue, checked before send using `bufferedAmount` and the final forwarded frame's byte
+length. Overflow closes both peers with `1013 AI websocket send buffer full`, records
+`outgoing_buffer_overflow`, and releases the session permit. Calling `close()` does
+not immediately discard frames already queued by `send()`; they may drain before the
+peer receives the Close frame. The frame and cumulative limits remain independent;
+the pending-payload cap excludes queue-node overhead, kernel buffers, and total
+process memory.
 WebSocket frame admission rejects obviously oversized strings before UTF-8 encoding
 and oversized binary views before copying. Accepted strings still use exact UTF-8
 byte accounting, and accepted views retain their owned snapshot. Frame overflow

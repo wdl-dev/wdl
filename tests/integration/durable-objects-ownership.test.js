@@ -1,10 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  assertStatus,
   composeStop,
   deployAndPromote,
   envoyStat,
   gatewayFetch,
+  readIntegrationJson,
   serviceInternalGet,
   serviceInternalPost,
   sh,
@@ -15,6 +17,7 @@ import {
   setupIntegrationSuite,
   responseJson,
 } from "./helpers/index.js";
+import { readRepositoryModuleSource } from "../helpers/load-shared-module.js";
 import { redisDel, redisSet, redisSetEx, redisSMembers } from "./helpers/redis.js";
 import {
   doInternalInvoke,
@@ -465,6 +468,49 @@ test("do-runtime replicas forward a sharded object owner scope instead of splitt
       memory: 1,
       storage: 5,
       body: "from-worker",
+    });
+  });
+});
+
+test("only the DO fetch caller handles redirects, including requests forwarded to another owner", async () => {
+  const ns = uniqueNs("do-redirect");
+  const version = await deployAndPromote(ns, "probe", {
+    code: readRepositoryModuleSource("test-workers/do-redirect/src/index.js"),
+    compatibilityFlags: ["fetch_redirect_error"],
+    bindings: { PROBE: { type: "do", className: "RedirectProbe" } },
+  });
+  const target = {
+    ns, worker: "probe", version, doStorageId: redisGetDoStorageId(ns, "probe"),
+    className: "RedirectProbe", objectName: "main",
+  };
+
+  await withDoMultiRuntimes(async () => {
+    // Claim on A, then force the internal redirect response through B.
+    const first = doInternalInvoke("do-runtime-a", {
+      ...target, request: { method: "GET", url: "https://do.internal/visits" },
+    });
+    assertStatus(first, 200, "claim redirect probe on A");
+    assert.equal(first.headers["x-wdl-do-owner-task-id"], "do-runtime-a");
+    const forwarded = doInternalInvoke("do-runtime-b", {
+      ...target, request: { method: "POST", url: "https://do.internal/base/start?status=307" },
+    }, { body: "forwarded" });
+    assertStatus(forwarded, 307, "preserve redirect through B");
+    assert.equal(forwarded.headers.location, "target");
+    assert.equal(forwarded.headers["x-wdl-do-owner-task-id"], "do-runtime-a");
+
+    const result = await readIntegrationJson(await gatewayFetch(ns, "/probe"), 200);
+    assert.deepEqual(result, {
+      results: [
+        "TypeError", "TypeError", "TypeError",
+        [302, "target", false, "redirect"],
+        [307, "target", false, "redirect"],
+        [302, null, false, "redirect"],
+        [200, null, true, "GET:"],
+        [200, null, true, "POST:payload"],
+        [302, null, false, "redirect"],
+      ],
+      // The forced cross-owner call plus nine caller requests. Only two may follow.
+      visits: { starts: 10, targets: 2 },
     });
   });
 });

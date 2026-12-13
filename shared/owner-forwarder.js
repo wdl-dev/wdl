@@ -16,10 +16,11 @@ function normalizeStatus(status) {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 500;
 }
 
-/** @param {{ status?: unknown } | null | undefined} response */
-export function forwardOutcome(response) {
+/** @param {{ status?: unknown } | null | undefined} response @param {"d1-runtime" | "do-runtime"} [endpointService] */
+export function forwardOutcome(response, endpointService) {
   const status = normalizeStatus(response?.status);
-  return status < 400 ? "ok" : "error";
+  // Only DO responses can carry tenant redirects.
+  return status < (endpointService === "d1-runtime" ? 300 : 400) ? "ok" : "error";
 }
 
 /** @param {HeadersInit} headers @param {string | null | undefined} requestId */
@@ -93,11 +94,13 @@ export async function forwardOwnerRequest({
     const headers = withRequestId(buildHeaders(nextHopCount), requestId);
     const response = await fetch(`http://${endpoint}${pathname}`, {
       method,
+      // A Location header must never retarget an authenticated owner request.
+      redirect: "manual",
       headers: withInternalAuth(headers, env),
       ...(body == null ? {} : { body }),
       ...(signal == null ? {} : { signal }),
     });
-    const outcome = forwardOutcome(response);
+    const outcome = forwardOutcome(response, endpointService);
     metrics.increment(metricName, { service, outcome });
     log(outcome === "ok" ? "info" : "warn", logEvent, {
       request_id: requestId || undefined,

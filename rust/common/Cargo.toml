@@ -20,7 +20,7 @@ test-support = []
 
 [dependencies]
 axum = { workspace = true, features = ["http1"], optional = true }
-chrono = { workspace = true, features = ["clock"] }
+jiff.workspace = true
 getrandom.workspace = true
 redis = { workspace = true, features = ["tokio-comp", "connection-manager"], optional = true }
 serde = { workspace = true, features = ["derive"], optional = true }

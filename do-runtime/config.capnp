@@ -1,6 +1,8 @@
 using Workerd = import "/workerd/workerd.capnp";
 
 const config :Workerd.Config = (
+  # Keep native telemetry off even when the process receives OTEL_* variables.
+  tracing = (),
   services = [
     (name = "do-runtime", worker = .doRuntimeWorker),
     (name = "d1-runtime", external = (address = "d1-runtime:8787", http = ())),
@@ -184,10 +186,11 @@ const doRuntimeBindings :List(Workerd.Worker.Binding) = [
   (name = "LOG_LEVEL", fromEnvironment = "LOG_LEVEL"),
 ];
 
+# Both host variants forward opted-in Request values through Service RPC.
 const doRuntimeWorker :Workerd.Worker = (
   modules = .doRuntimeModules,
   compatibilityDate = "2026-04-24",
-  compatibilityFlags = ["nodejs_compat", "enable_request_signal"],
+  compatibilityFlags = ["nodejs_compat", "enable_request_signal", "fetch_redirect_error"],
   globalOutbound = "internal-network",
   # The do-runtime host actor owns many user DO facets behind one stable
   # storage shard. Keep it resident so short idle gaps do not force workerd to
@@ -202,7 +205,7 @@ const doRuntimeWorker :Workerd.Worker = (
 const doRuntimeEvictableWorker :Workerd.Worker = (
   modules = .doRuntimeModules,
   compatibilityDate = "2026-04-24",
-  compatibilityFlags = ["nodejs_compat", "enable_request_signal"],
+  compatibilityFlags = ["nodejs_compat", "enable_request_signal", "fetch_redirect_error"],
   globalOutbound = "internal-network",
   durableObjectNamespaces = [
     (className = "WdlDoHostActor", uniqueKey = "wdl-do-host-v1", enableSql = true),

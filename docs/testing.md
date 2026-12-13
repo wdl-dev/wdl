@@ -15,6 +15,7 @@ they exercise, and which runner flags are supported.
 | Unit tests | `npm run test:unit` | Pure Node tests for helpers, protocol contracts, style contracts, and local harnesses. No Docker stack is required. |
 | Integration tests | `npm run test:integration` | Docker Compose end-to-end tests against compiled workerd configs and prebuilt local images. |
 | CLI integration subset | `npm run test:integration:cli` | Tests marked with `// @wdl-cli-integration`, run through the same pool runner on a separate port range. |
+| Native D1 comparison | `npm run test:d1:native` | Opt-in comparison with workerd's bundled HTTP and RPC D1 implementations. |
 | Full local gate | `npm run test:all` | Fast checks plus integration tests. |
 
 `npm run test` is the fast pre-push gate: lint, both workerd typechecks, the Node-only
@@ -156,6 +157,11 @@ both branches cancel. Service-binding integration covers idle readable arguments
 and results plus native writable abort and clean close; KV integration checks that
 an oversized stream PUT cancels its source without storing a value.
 
+Worker-module integration checks Control's maximum compatibility date against the
+container's workerd binary. The local-only `maximum-date.capnp` fixture deliberately
+requests a far-future date. Its rejection must report the pinned maximum, not just
+that the requested date is later than today.
+
 Worker-module integration also runs `test-workers/workerd-compat/config.capnp` in
 a separate workerd process inside the container. It checks console formatting
 exceptions and sustained short-lived native-wrapper allocation without forced GC.
@@ -168,6 +174,18 @@ bounded call and that long native exception metadata is UTF-8-safe and bounded
 before reaching WDL's tail worker. Deployed Node probes cover first-request stdio
 initialization and reuse, imported-key DH, late GCM tags and non-extractable
 KeyObject-to-CryptoKey conversion, including rejection paths.
+They also check FileHandle I/O, temporary directory disposal, raw file URL bytes,
+diagnostics channel names, and byte consumers over Web streams.
+The web probes cover Blob coercion and line endings, Brotli, event capture,
+MessageChannel/EventSource delivery, iterable structured-clone transfers, user-timing
+details, JWK curve checks under `pedantic_wpt` and date-selected native APIs.
+Native HTTP probes contrast legacy and opt-in WebSocket URLs and redirect
+rejection. Both flag sets also exercise the Redis proxy client against a 307
+and verify the second endpoint receives no request. Service and DO tests cover
+repeatable critical-section callbacks, caller-side RPC disposal and SQL cursor
+release; Gateway verifies Blob frames.
+Request RPC round trips cover user, system and DO forwarding hosts; disposal tests
+hold the target behind an explicit release gate rather than a timing window.
 The stream tests verify byte-stream terminal-state reentry across completed request
 contexts without enabling experimental stream implementations.
 An abort after a response body starts being pulled must reject that read while a
@@ -178,13 +196,14 @@ integration runner also checks captured native diagnostics: a duplicate stream
 `end()` can log an internal error despite successful assertions and exit status.
 The separate `gc` service checks collection of native cycles involving an
 AsyncLocalStorage store and Response, a backpressured TransformStream's queued
-chunk and stream, and a ReadableStream.values iterator and reader. Each case uses
+chunk and stream, and a ReadableStream.values iterator and reader. Each cycle test uses
 40 small cycles and at most 12 forced-GC rounds with a scheduler turn between
-rounds, asserting that all registered objects are finalized. Only this local test
-config enables V8's `--expose-gc`: the hook is process-wide, but only `gc.js` calls
-it. The lifecycle and stream-reentry tests do not force GC, preserving the
-allocation-driven reclamation check. The fixture and GC hook are absent from
-production configs and images.
+rounds, asserting that all registered objects are finalized. A loopback peer also
+forces GC before disconnecting, so a caller awaiting only `Socket.closed` must
+still resume. Only this local test config enables V8's `--expose-gc`: the hook is
+process-wide, but only `gc.js` calls it. The lifecycle and stream-reentry tests
+do not force GC, preserving the allocation-driven reclamation check. The fixture
+and GC hook are absent from production configs and images.
 
 Run just the native GC gates without Docker:
 
@@ -215,6 +234,22 @@ executable override.
 
 If the selected CLI binary is missing, the integration runner fails during preflight
 with a `WDL_CLI_BIN` hint instead of skipping CLI coverage.
+
+### Native D1 Comparison
+
+Run `npm run test:d1:native` when reviewing a workerd upgrade. It selects
+`tests/integration/manual/d1-native.test.js` explicitly, outside the default suite.
+The same compatibility worker runs on WDL and against workerd's bundled D1 over
+HTTP and RPC. Each case uses a fresh WDL database and a disposable test container
+with separate native database IDs. Only the native comparison process uses
+`--experimental` for the bundled D1 module and the RPC binding flag.
+
+Compare raw rows, BLOB bytes, SQL defaults and batch rollback. Report BLOB container
+types separately. Run independent `SELECT; DROP TABLE` and `INSERT RETURNING; INSERT`
+probes. Both must succeed on WDL and on native D1 with newline-separated statements.
+For single-line native calls, report `SQLITE_LOCKED` and `SQLITE_BUSY`, respectively,
+as diagnostics; a native fix must also pass. WDL must still roll back failed writes.
+The regular D1 integration suite covers WDL-specific limits and error shapes.
 
 ## Supported Flags
 

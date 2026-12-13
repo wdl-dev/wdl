@@ -764,6 +764,32 @@ test("promoteWithRoutes fails closed when the session policy projection trails i
   assert.equal(redis.state.hashes.get("routes:demo")?.worker, "v1");
 });
 
+test("promoteWithRoutes rejects a retained unsupported cron before replacing the active projection", async () => {
+  const redis = makeRedis();
+  seedBundle(redis, "v1", { crons: [{ cron: "0 9 ? * MON", timezone: "UTC" }] });
+  await promoteWithRoutes(redis, "demo", "worker", "v1");
+  const previous = structuredClone(redis.state.hashes.get("crons:demo:worker"));
+  for (const trigger of [
+    { cron: "0 9 * ? *", timezone: "UTC" },
+    { cron: "0 9 * * *", timezone: "+08:00" },
+    { cron: "0 9 * * *", timezone: "PST" },
+    { cron: "0 9 * * 1-5L", timezone: "UTC" },
+    { cron: "1-60/2 * * * *", timezone: "UTC" },
+  ]) {
+    seedBundle(redis, "v2", { crons: [trigger] });
+    await assert.rejects(
+      promoteWithRoutes(redis, "demo", "worker", "v2"),
+      (err) => {
+        assertRoutingErrorShape(err, 400, "invalid_request");
+        return true;
+      }
+    );
+    assert.equal(redis.state.hashes.get("routes:demo")?.worker, "v1");
+    assert.deepEqual(redis.state.hashes.get("crons:demo:worker"), previous);
+    assert.equal(redis.state.strings.get("cron:seq:demo:worker"), "1024");
+  }
+});
+
 test("promoteWithRoutes allocates cron generations from the permanent epoch", async () => {
   const redis = makeRedis();
   seedBundle(redis, "v1", {

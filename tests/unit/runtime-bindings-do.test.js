@@ -282,6 +282,8 @@ test("DO-to-DO fetch caches owner hints and skips router on later calls", async 
     assert.equal(await second.text(), "owner-ok");
     assert.equal(calls.length, 1);
     assert.equal(ownerCalls.length, 1);
+    assert.equal(calls[0].init.redirect, "manual");
+    assert.equal(ownerCalls[0].init.redirect, "manual");
     assert.equal(ownerCalls[0].url, "http://do-runtime-a:8788/internal/do/invoke");
     assert.equal(new Headers(ownerCalls[0].init.headers).get("x-wdl-internal-auth"), "test-internal-auth-token");
   }, {
@@ -482,6 +484,7 @@ test("DO-to-DO RPC forwards through do-runtime and decodes structured result", a
 
   assert.deepEqual(result, { count: 2 });
   assert.equal(calls.length, 1);
+  assert.equal(calls[0].init.redirect, "manual");
   assert.equal(calls[0].url, "http://do-runtime/internal/do/invoke");
   assert.equal(calls.some((call) => call.url === "http://do-runtime/internal/do/connect"), false);
   const body = decodeDoEnvelope(calls[0].init.body);
@@ -927,6 +930,7 @@ test("binding-scoped fetch fixes DO identity and strips its private envelope", a
   assert.equal(await response.text(), "upgrade");
   assert.equal(calls.length, 1);
   assert.equal(calls[0].url, "http://do-runtime/internal/do/connect");
+  assert.equal(calls[0].init.redirect, "manual");
   assert.equal(new Headers(calls[0].init.headers).get("x-wdl-do-ns"), "tenant");
   assert.equal(new Headers(calls[0].init.headers).get("x-wdl-do-object-name"), "%20room-scoped%20");
   assert.equal(new Headers(calls[0].init.headers).get("x-request-id"), "rid-scoped");

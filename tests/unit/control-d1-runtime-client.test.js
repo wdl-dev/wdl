@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { loadControlD1RuntimeClient, loadD1QueryWire } from "../helpers/load-d1-protocol.js";
-import { withRecordingFetch } from "../helpers/mock-fetch.js";
+import { makeRecordingFetch, withRecordingFetch } from "../helpers/mock-fetch.js";
 import { parseJsonObjectRequestBody } from "../helpers/request-body.js";
 
 const TEST_INTERNAL_AUTH_TOKEN = "test-internal-auth-token";
@@ -14,6 +14,7 @@ const {
 const {
   d1RuntimeFailure,
   d1RuntimeFailureLogFields,
+  d1RuntimeProbeOwner,
   d1RuntimePublicResult,
   d1RuntimeQuery,
   d1RuntimeReleaseOwner,
@@ -72,6 +73,46 @@ test("control D1 runtime client query sends request timeout signal", async () =>
     endpoint: "10.0.0.9:8787",
     generation: 7,
   });
+});
+
+test("control D1 runtime client rejects redirects before using results or owner metadata", async () => {
+  const owner = { taskId: "task-a", endpoint: "10.0.0.9:8787", generation: 7 };
+  const init = { status: 307, headers: { location: "https://other.invalid/target" } };
+  const queryResponse = d1Response({ success: true }, {
+    ...init,
+    headers: {
+      ...init.headers,
+      "x-wdl-d1-owner-task-id": owner.taskId,
+      "x-wdl-d1-owner-endpoint": owner.endpoint,
+      "x-wdl-d1-owner-generation": "7",
+    },
+  });
+  /** @type {Array<{ url: string, init: RequestInit }>} */
+  const calls = [];
+  const env = withInternalAuthEnv({
+    D1_BACKEND: {
+      fetch: makeRecordingFetch(calls, {
+        response: (_url, req) => req.method === "POST" ? queryResponse : Response.json({ owner }, init),
+      }),
+    },
+  });
+  const query = await d1RuntimeQuery(env, "tenant-a", "db1", "run", [{ sql: "INSERT INTO items VALUES (1)" }]);
+  assert.equal(query.owner, null);
+  assert.ok(queryResponse.bodyUsed);
+  const probe = await d1RuntimeProbeOwner(env, "tenant-a", "db1");
+  assert.equal(probe.ok, false);
+  assert.equal(probe.owner, null);
+  assert.equal(probe.body.error, "invalid_d1_runtime_probe_response");
+  const release = await withRecordingFetch(calls, () => d1RuntimeReleaseOwner(env, "tenant-a", "db1", owner), {
+    response: Response.json({ released: true }, init),
+  });
+  for (const result of [query, release]) {
+    assert.equal(result.ok, false);
+    assert.equal(result.status, 503);
+    assert.equal(result.body.error, "result-unknown");
+    assert.equal(result.body.retryable, false);
+  }
+  assert.deepEqual(calls.map(({ init }) => init.redirect), ["manual", "manual", "manual"]);
 });
 
 test("control D1 runtime client rejects non-positive and unsafe owner generation hints", async () => {

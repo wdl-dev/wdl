@@ -151,10 +151,11 @@ per owner scope. Both owner records carry task identity, lease expiry, and a mon
 generation fence, so stale replicas fail closed after a takeover. Supervisors drain local
 D1/DO owners during rollout, and ordinary task loss falls back to lease expiry and
 takeover by another replica. Scheduler projections are repairable, queues are
-at-least-once, cron/queue dispatch paths are multi-replica safe, and Workflows uses DB 2
-leases and generation/run-token fences for execution progress. Scheduler rollout can
-still create a short dispatch gap, and missed cron slots follow the documented
-best-effort cron semantics instead of being replayed.
+at-least-once, and Workflows uses DB 2 leases and generation/run-token fences for
+execution progress. Scheduler replicas can overlap when dispatch protocols, cron
+semantics and time-zone rules agree. For upgrades that change these rules, follow the
+[Scheduler rollout procedure](docs/modules/queues-cron.md#deployment--rollout-notes).
+Missed cron slots are not replayed.
 
 For the full architecture, see [docs/architecture.md](docs/architecture.md).
 

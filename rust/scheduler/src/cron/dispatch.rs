@@ -8,7 +8,7 @@ use crate::{
 };
 
 use super::reference::{CronEntry, RefVerdict, classify_ref, cron_worker_key, parse_ref};
-use super::slot::{lease_key, next_fire_ms, slot_expire_at, slot_key, slot_ms_for};
+use super::slot::{CronSchedule, lease_key, slot_expire_at, slot_key, slot_ms_for};
 
 const CRON_CLAIM_ADVANCE_SCRIPT: &str = r#"
 if redis.call('SISMEMBER', KEYS[1], ARGV[3]) ~= 1 then
@@ -142,8 +142,16 @@ enum CronDispatchDecision {
 }
 
 fn cron_dispatch_decision(entry: &CronEntry, slot_ms: i64, tick_now: i64) -> CronDispatchDecision {
-    let next_fire = match next_fire_ms(&entry.cron, &entry.timezone, tick_now) {
-        Ok(ms) => ms,
+    let timing = CronSchedule::parse(&entry.cron, &entry.timezone).and_then(|schedule| {
+        let next_fire = schedule.next_fire_ms(tick_now)?;
+        // Slots are projections and may outlive a timezone-rule update. Use an
+        // occurrence lookup so DST gap compensation and fold policy still apply.
+        let due = slot_ms == slot_ms_for(tick_now)
+            && schedule.next_fire_ms(slot_ms.saturating_sub(1))? == slot_ms;
+        Ok((next_fire, due))
+    });
+    let (next_fire, due) = match timing {
+        Ok(timing) => timing,
         Err(err) => {
             return CronDispatchDecision::RemoveInvalidRef {
                 error_message: err.message,
@@ -151,10 +159,10 @@ fn cron_dispatch_decision(entry: &CronEntry, slot_ms: i64, tick_now: i64) -> Cro
         }
     };
     let next_slot = slot_ms_for(next_fire);
-    if slot_ms < slot_ms_for(tick_now) {
-        CronDispatchDecision::AdvanceOnly { next_slot }
-    } else {
+    if due {
         CronDispatchDecision::Fire { next_slot }
+    } else {
+        CronDispatchDecision::AdvanceOnly { next_slot }
     }
 }
 
@@ -222,8 +230,8 @@ async fn process_ref(
         let expected_entry = entry_str.expect("fireable cron ref must have an entry");
 
         // Lease-before-advance and advance-before-fire preserve at-most-once
-        // delivery per slot. A stranded previous-slot ref advances without
-        // firing, matching the no-catch-up contract.
+        // delivery per slot. Missed or no-longer-matching slots advance without
+        // firing, preserving the no-catch-up and current timezone-rule contracts.
         let decision = cron_dispatch_decision(&entry, slot_ms, tick_now);
         let next_slot = match &decision {
             CronDispatchDecision::RemoveInvalidRef { error_message } => {
@@ -462,7 +470,7 @@ mod tests {
     fn previous_slot_returns_advance_only_decision() {
         let tick_now = 1_700_000_000_000;
         let current_slot = slot_ms_for(tick_now);
-        let entry = cron_entry("*/5 * * * *");
+        let entry = cron_entry("* * * * *");
 
         assert!(matches!(
             cron_dispatch_decision(&entry, current_slot - 60_000, tick_now),
@@ -472,6 +480,57 @@ mod tests {
             cron_dispatch_decision(&entry, current_slot, tick_now),
             CronDispatchDecision::Fire { .. }
         ));
+    }
+
+    fn timestamp_ms(value: &str) -> i64 {
+        value.parse::<jiff::Timestamp>().unwrap().as_millisecond()
+    }
+
+    #[test]
+    fn timezone_rule_update_does_not_fire_both_old_and_new_slots() {
+        let entry = CronEntry {
+            timezone: "America/Havana".to_string(),
+            ..cron_entry("0 9 * * *")
+        };
+        // IANA 2025b projected 09:00 to 14:00 UTC; 2026f keeps Cuba on UTC-04.
+        let current_slot = timestamp_ms("2026-12-09T13:00:00Z");
+        let legacy_slot = timestamp_ms("2026-12-09T14:00:00Z");
+        let next_slot = timestamp_ms("2026-12-10T13:00:00Z");
+
+        assert_eq!(
+            cron_dispatch_decision(&entry, current_slot, current_slot + 15_000),
+            CronDispatchDecision::Fire { next_slot }
+        );
+        assert_eq!(
+            cron_dispatch_decision(&entry, legacy_slot, legacy_slot + 15_000),
+            CronDispatchDecision::AdvanceOnly { next_slot }
+        );
+    }
+
+    #[test]
+    fn slot_validation_preserves_dst_gap_and_fold_policy() {
+        for (cron, instant, due) in [
+            ("30 2 * * *", "2026-03-08T07:00:00Z", true),
+            ("30 1 * * *", "2026-11-01T05:30:00Z", true),
+            ("30 1 * * *", "2026-11-01T06:30:00Z", false),
+            ("*/30 * * * *", "2026-11-01T06:30:00Z", true),
+        ] {
+            let entry = CronEntry {
+                timezone: "America/New_York".to_string(),
+                ..cron_entry(cron)
+            };
+            let slot = timestamp_ms(instant);
+            let decision = cron_dispatch_decision(&entry, slot, slot + 15_000);
+            assert_eq!(
+                matches!(decision, CronDispatchDecision::Fire { .. }),
+                due,
+                "{cron} at {instant}: {decision:?}"
+            );
+            assert!(!matches!(
+                decision,
+                CronDispatchDecision::RemoveInvalidRef { .. }
+            ));
+        }
     }
 
     #[test]

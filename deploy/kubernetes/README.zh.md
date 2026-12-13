@@ -4,6 +4,22 @@
 
 这里的 Kubernetes 只负责应用层。托管 Valkey、对象存储、负载均衡器、DNS、证书和持久卷存储类等云资源，应由 Terraform、Pulumi、Crossplane 或云厂商原生工具提供。
 
+## 版本要求与停机
+
+base 要求 Kubernetes 1.29 或更新版本，并启用 `SidecarContainers` feature gate（1.29 起默认启用，1.33 起稳定）。User 和 System 将 `redis-proxy` 作为 `restartPolicy: Always` 的[原生可重启 init sidecar](https://kubernetes.io/docs/concepts/workloads/pods/sidecar-containers/) 运行。其 startup probe 通过后才启动 workerd，Kubernetes 会让代理一直运行到 workerd 停止。Overlay 必须保留这个位置：普通 app container 不保证 SIGTERM 顺序。
+
+Gateway、User 和 System 在 workerd 进程上设置 `WORKERD_SHUTDOWN_DELAY_MS=10000`，并在 Pod 上设置 `terminationGracePeriodSeconds: 40`。收到第一次 SIGTERM 后，workerd 继续服务 10 秒，让 endpoint 移除得以传播，然后开始原生连接 drain；第二次 SIGTERM 会跳过剩余延迟。所用 workerd 镜像必须支持这个环境变量，不需要 shell sleep、`preStop` hook 或 WDL 停机 endpoint。40 秒 Pod grace 是总预算上界，不保证优雅退出。Overlay 调高延迟时也必须调高总 grace。打开的 WebSocket 可能耗尽整个 grace，stream 完成或 Close frame 送达均不保证。WDL 的 health endpoint 也不会反映原生延迟状态。
+
+`redis-proxy` 没有 SIGTERM handler；作为 container PID 1，它可能一直存活到平台发送 SIGKILL。原生 sidecar 顺序不会自动提供代理的优雅清理。改变代理退出行为前，必须先为 DO 的普通 Kubernetes sidecar 建立 workerd 先于代理停止的顺序。
+
+D1 和 DO 不设置此延迟：它们的 supervisor 负责 drain、lease handoff 和子进程终止。
+
+## 镜像升级
+
+在应用 overlay 前，将 `wdl-workerd` 和 `wdl-rust` 都固定到目标版本的不可变 tag 或 digest。使用 `:latest` 时，重新 apply 未变的 Pod 模板不会触发 rollout。[`imagePullPolicy: Always`](https://kubernetes.io/docs/concepts/containers/images/#image-pull-policy) 只在容器启动时检查镜像。
+
+如果保留 `:latest`，对 Pod 模板未变的 WDL 工作负载逐个执行 `kubectl rollout restart`，包括 Gateway、User、System、Scheduler、Workflows 的 Deployment 和 D1、DO 的 StatefulSet。保留 Scheduler 的 `Recreate` 策略，并遵循 [cron 切换指引](../../docs/modules/queues-cron.zh.md#部署--rollout-注意事项)。用 `kubectl rollout status` 等待各工作负载完成更新，再核对 `status.containerStatuses` 和 `status.initContainerStatuses` 中实际运行的镜像 digest。
+
 ## 目录结构
 
 - `base/` 定义可复用的 Deployment、StatefulSet、Service 和 PVC。

@@ -6,7 +6,7 @@ import {
   adminGet,
   adminPost,
   assertStatus,
-  composeRestart,
+  composeScale,
   cronId,
   delay,
   deployAndPromote,
@@ -17,6 +17,7 @@ import {
   uniqueNs,
   waitForCurrentSlotFixtureWindow,
   waitUntil,
+  withServiceStopped,
   setupIntegrationSuite,
 } from "./helpers/index.js";
 import { redisHGetAll, redisHashJsonField, redisSAdd } from "./helpers/redis.js";
@@ -292,42 +293,45 @@ test("worker secret bump rewrites cron meta.version and scheduler fires the bump
     },
   };`;
 
-  const d1 = await adminPost(`/ns/${ns}/worker/${worker}/deploy`, {
-    code,
-    crons: [{ cron: "0 0 1 1 *", timezone: "UTC" }],
+  await withServiceStopped("scheduler", async () => {
+    const cron = "* * * * *";
+    const d1 = await adminPost(`/ns/${ns}/worker/${worker}/deploy`, {
+      code,
+      crons: [{ cron, timezone: "UTC" }],
+    });
+    assertStatus(d1, 201, "d1");
+    const p1 = await adminPost(`/ns/${ns}/worker/${worker}/promote`, { version: d1.json.version });
+    assertStatus(p1, 200, "p1");
+
+    // Warm v1 into runtime cache before the secret bump. If scheduler later
+    // targets the stale id, it'll execute this cached env without API_KEY.
+    const warm = await gatewayFetch(ns, `/${worker}/`);
+    assert.equal(warm.status, 200);
+
+    const secretPut = await setWorkerSecret(ns, worker, "API_KEY", "cron-secret");
+    assert.equal(secretPut.status, 200);
+    assert.equal(secretPut.body.previousVersion, "v1");
+    assert.equal(secretPut.body.version, "v2");
+
+    const cronHash = redisHGetAll(`crons:${ns}:${worker}`);
+    const meta = redisHashJsonField(cronHash, "__meta__", `crons:${ns}:${worker} __meta__`);
+    assert.equal(meta.version, "v2", "cron meta.version must follow the bumped active version");
+
+    const id = cronId(cron, "UTC");
+    const entry = redisHashJsonField(cronHash, id, `crons:${ns}:${worker} ${id}`);
+    const ref = `${ns}:${worker}:${id}:${entry.gen}`;
+    await waitForCurrentSlotFixtureWindow(30_000);
+    const currentSlot = Math.floor(Date.now() / 60_000) * 60_000;
+    redisSAdd(`cron-slot:${currentSlot}`, ref);
+    composeScale("scheduler", 1);
+
+    await waitUntil("scheduler to fire bumped cron version", async () => {
+      const res = await gatewayFetch(ns, `/${worker}/`);
+      if (res.status !== 200) return false;
+      const body = await responseJson(res);
+      return body && body.secret === "cron-secret";
+    }, { timeoutMs: 15_000, intervalMs: 500 });
   });
-  assertStatus(d1, 201, "d1");
-  const p1 = await adminPost(`/ns/${ns}/worker/${worker}/promote`, { version: d1.json.version });
-  assertStatus(p1, 200, "p1");
-
-  // Warm v1 into runtime cache before the secret bump. If scheduler later
-  // targets the stale id, it'll execute this cached env without API_KEY.
-  const warm = await gatewayFetch(ns, `/${worker}/`);
-  assert.equal(warm.status, 200);
-
-  const secretPut = await setWorkerSecret(ns, worker, "API_KEY", "cron-secret");
-  assert.equal(secretPut.status, 200);
-  assert.equal(secretPut.body.previousVersion, "v1");
-  assert.equal(secretPut.body.version, "v2");
-
-  const cronHash = redisHGetAll(`crons:${ns}:${worker}`);
-  const meta = redisHashJsonField(cronHash, "__meta__", `crons:${ns}:${worker} __meta__`);
-  assert.equal(meta.version, "v2", "cron meta.version must follow the bumped active version");
-
-  const id = cronId("0 0 1 1 *", "UTC");
-  const entry = redisHashJsonField(cronHash, id, `crons:${ns}:${worker} ${id}`);
-  const ref = `${ns}:${worker}:${id}:${entry.gen}`;
-  await waitForCurrentSlotFixtureWindow();
-  const currentSlot = Math.floor(Date.now() / 60_000) * 60_000;
-  redisSAdd(`cron-slot:${currentSlot}`, ref);
-  composeRestart("scheduler");
-
-  await waitUntil("scheduler to fire bumped cron version", async () => {
-    const res = await gatewayFetch(ns, `/${worker}/`);
-    if (res.status !== 200) return false;
-    const body = await responseJson(res);
-    return body && body.secret === "cron-secret";
-  }, { timeoutMs: 15_000, intervalMs: 500 });
 });
 
 test("worker secret bump rewrites queue-consumer version and scheduler delivers to the bumped version", async () => {

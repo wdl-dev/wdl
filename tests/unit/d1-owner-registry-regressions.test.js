@@ -711,8 +711,9 @@ test("D1 owner registry: drain releases idle databases even when one actor times
       /** @param {string} dbKey */
       get(dbKey) {
         return {
-          /** @param {string} _url @param {{ signal?: AbortSignal }} [init] */
+          /** @param {string} _url @param {RequestInit} [init] */
           fetch(_url, init = {}) {
+            assert.equal(init.redirect, "manual");
             if (dbKey === "tenant-a:slow") {
               return new Promise((resolve, reject) => {
                 const timer = setTimeout(() => resolve(Response.json({ idle: true })), 1_000);

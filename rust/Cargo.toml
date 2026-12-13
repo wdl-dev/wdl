@@ -13,9 +13,9 @@ strip = "symbols"
 
 [workspace.dependencies]
 axum = { version = "0.8", default-features = false }
-chrono = { version = "0.4", default-features = false }
 futures-util = { version = "0.3", default-features = false }
 getrandom = "0.4"
+jiff = { version = "1.1.1", default-features = false, features = ["std"] }
 redis = { version = "1.3", default-features = false, features = ["script"] }
 # Private HTTP clients keep TLS off and explicitly disable proxies and redirects.
 reqwest = { version = "0.13", default-features = false }

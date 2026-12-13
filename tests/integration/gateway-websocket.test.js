@@ -336,6 +336,10 @@ test("ws upgrade: client ⇄ gateway ⇄ runtime ⇄ loaded worker echoes text a
         server.binaryType = "arraybuffer";
         server.accept();
         server.addEventListener("message", (evt) => {
+          if (evt.data === "blob") {
+            server.send(new Blob([Uint8Array.of(3, 0, 255)]));
+            return;
+          }
           if (evt.data instanceof ArrayBuffer) {
             server.send(evt.data);
             return;
@@ -367,6 +371,12 @@ test("ws upgrade: client ⇄ gateway ⇄ runtime ⇄ loaded worker echoes text a
     const binaryReceived = readOneServerBinaryFrame(socket);
     socket.write(encodeClientBinaryFrame(binary));
     assert.deepEqual(await binaryReceived, binary);
+    const blobReceived = readOneServerBinaryFrame(socket);
+    socket.write(encodeClientTextFrame("blob"));
+    assert.deepEqual(await blobReceived, Buffer.from([3, 0, 255]));
+    const afterBlob = readOneServerTextFrame(socket);
+    socket.write(encodeClientTextFrame("after-blob"));
+    assert.equal(await afterBlob, "echo:after-blob");
     const afterEnvoy = envoyStat("cluster.user_runtime.upstream_rq_total");
     assert.ok(afterEnvoy > beforeEnvoy, "gateway should reach user-runtime through Envoy for websocket upgrades");
     assert.ok(
@@ -630,8 +640,12 @@ test("gateway drains an old websocket but does not reconnect its inactive versio
 
     const beforeRestart = await gatewayWebSocketProxyCount("lifecycle_restart");
     const beforeReconnect = await gatewayWebSocketProxyCount("reconnected");
-    const closeFrame = readOneServerCloseFrame(first.socket, { timeoutMs: 30_000 });
     composeRecreate("user-runtime");
+    // Recreate blocks Node through the shutdown grace; read the queued frame afterward.
+    assert.deepEqual(
+      await readOneServerCloseFrame(first.socket, { timeoutMs: 30_000 }),
+      { code: 1012, reason: "service restart" }
+    );
     await waitUntil(
       "gateway rejects reconnect to the inactive websocket version",
       async () => await gatewayWebSocketProxyCount("lifecycle_restart") > beforeRestart,
@@ -642,7 +656,6 @@ test("gateway drains an old websocket but does not reconnect its inactive versio
       beforeReconnect,
       "gateway must not reconnect the inactive v1 backend"
     );
-    assert.deepEqual(await closeFrame, { code: 1012, reason: "service restart" });
     if (!first.socket.destroyed) {
       first.socket.write(encodeClientCloseFrame(1012, "service restart"));
     }
@@ -926,6 +939,62 @@ test("gateway-proxied ws bounds retained bytes while reconnect is pending", asyn
   } finally {
     socket.destroy();
     await gatewayFetch(ns, `/${name}/release`);
+  }
+});
+
+test("gateway-proxied ws bounds the native queue for a paused client without reconnecting", async () => {
+  const ns = uniqueNs("ws-slow-client");
+  const name = "backlog";
+  await deployAndPromote(ns, name, { code: `
+    let opened = 0;
+    let lastClose = null;
+    export default {
+      fetch(request) {
+        if (request.headers.get("Upgrade") !== "websocket") {
+          return Response.json({ opened, lastClose });
+        }
+        opened += 1;
+        const [client, server] = Object.values(new WebSocketPair());
+        server.accept();
+        server.addEventListener("close", (event) => {
+          lastClose = { code: event.code, reason: event.reason };
+        });
+        server.addEventListener("message", () => {
+          const frame = new ArrayBuffer(1024 * 1024);
+          for (let index = 0; index < 64; index += 1) server.send(frame);
+        });
+        return new Response(null, { status: 101, webSocket: client });
+      },
+    };
+  ` });
+  await waitForNoActiveGatewayWebSockets("gateway is idle before the slow-client probe");
+  const beforeOverflow = await gatewayWebSocketProxyCount("outgoing_buffer_overflow");
+  const beforeReconnect = await gatewayWebSocketProxyCount("reconnected");
+  const beforeClientOverflow = await gatewayWebSocketProxyCount("client_buffer_overflow");
+  const { status, socket } = await wsHandshake(ns, `/${name}`);
+  socket.on("error", () => {});
+  try {
+    assert.equal(status, 101);
+    socket.pause();
+    socket.write(encodeClientTextFrame("flood"));
+    await waitUntil("paused client exceeds the native outgoing budget", async () =>
+      await gatewayWebSocketProxyCount("outgoing_buffer_overflow") === beforeOverflow + 1,
+    { timeoutMs: 10_000, intervalMs: 100 });
+    await waitUntil("the producer observes a terminal backpressure close", async () => {
+      const state = await gatewayFetch(ns, `/${name}`);
+      assertStatus(state, 200, "slow-client producer state");
+      const body = await responseJson(state);
+      assert.equal(body.opened, 1);
+      if (body.lastClose === null) return false;
+      assert.deepEqual(body.lastClose, { code: 1013, reason: "websocket send buffer full" });
+      return true;
+    }, { timeoutMs: 10_000, intervalMs: 100 });
+    await waitForNoActiveGatewayWebSockets("native backpressure releases the gateway session");
+    assert.equal(await gatewayWebSocketBufferedMessages(), 0);
+    assert.equal(await gatewayWebSocketProxyCount("reconnected"), beforeReconnect);
+    assert.equal(await gatewayWebSocketProxyCount("client_buffer_overflow"), beforeClientOverflow);
+  } finally {
+    socket.destroy();
   }
 });
 

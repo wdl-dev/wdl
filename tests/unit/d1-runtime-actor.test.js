@@ -166,6 +166,7 @@ test("D1 actor: fetch maps aggregate result byte-cap overflow to limit-exceeded 
           return {
             columnNames: ["body"],
             raw: () => [[calls === 1 ? "12345" : "67890"]],
+            close() {},
             rowsRead: 1,
             rowsWritten: 0,
           };
@@ -219,6 +220,7 @@ test("D1 actor: wait-until-idle waits for an in-flight query request", async () 
               return {
                 columnNames: ["id"],
                 raw: () => [[1]],
+                close() {},
                 rowsRead: 1,
                 rowsWritten: 0,
               };
@@ -279,6 +281,7 @@ test("D1 actor: wait-until-idle uses actor-specific timeout env", async () => {
               return {
                 columnNames: ["id"],
                 raw: () => [[1]],
+                close() {},
                 rowsRead: 1,
                 rowsWritten: 0,
               };
@@ -335,6 +338,7 @@ test("D1 actor: batch preserves result byte-cap overflow as limit-exceeded", asy
           return {
             columnNames: ["body"],
             raw: () => [[calls === 1 ? "12345" : "67890"]],
+            close() {},
             rowsRead: 1,
             rowsWritten: 0,
           };
@@ -379,6 +383,7 @@ test("D1 actor: fetch maps result row-cap overflow to limit-exceeded response", 
           return {
             columnNames: ["id"],
             raw: () => [["r1"], ["r2"]],
+            close() {},
             rowsRead: 2,
             rowsWritten: 0,
           };
@@ -416,6 +421,7 @@ test("D1 actor: all-mode fetch returns row/column results without objectifying r
           return {
             columnNames: ["id", "body"],
             raw: () => [["m1", "hello"]],
+            close() {},
             rowsRead: 1,
             rowsWritten: 0,
           };
@@ -472,7 +478,7 @@ test("D1 actor: served_by is a stable redacted label, never the raw task ARN", a
           return 100;
         },
         exec() {
-          return { columnNames: ["id"], raw: () => [["m1"]], rowsRead: 1, rowsWritten: 0 };
+          return { columnNames: ["id"], raw: () => [["m1"]], close() {}, rowsRead: 1, rowsWritten: 0 };
         },
       },
     },
@@ -499,6 +505,34 @@ test("D1 actor: served_by is a stable redacted label, never the raw task ARN", a
   assert.doesNotMatch(first, /arn:|123456789012|example-region-1|example-cluster|task-abcdef/);
 });
 
+test("D1 actor: runStatement closes cursors after materialization, NONE and rejection", () => {
+  for (const mode of ["complete", "none", "row-limit", "byte-limit"]) {
+    let closes = 0;
+    const actor = Object.create(D1DatabaseActor.prototype);
+    actor.env = {
+      D1_MAX_RESULT_ROWS: mode === "row-limit" ? 1 : 10,
+      D1_MAX_RESULT_BYTES: mode === "byte-limit" ? 1 : 1024,
+    };
+    actor.sql = {
+      databaseSize: 100,
+      exec() {
+        return {
+          columnNames: ["id"], raw: () => [[1], [2]],
+          rowsRead: 2, rowsWritten: 0,
+          close() { closes++; },
+        };
+      },
+    };
+    const run = () => actor.runStatement(
+      { sql: "select id from t", params: [] }, mode === "none" ? "NONE" : "ARRAY_OF_OBJECTS",
+      { taskId: "task-a" }, mode === "byte-limit" ? { remaining: 1, limit: 1 } : { remaining: 1024, limit: 1024 }
+    );
+    if (mode.endsWith("limit")) assert.throws(run, { code: "limit-exceeded" });
+    else assert.equal(run().meta.rows_read, 2);
+    assert.equal(closes, 1, mode);
+  }
+});
+
 test("D1 actor: read statement avoids changes/last-row probes", () => {
   /** @type {Array<{ sql: string, params: unknown[] }>} */
   const calls = [];
@@ -514,6 +548,7 @@ test("D1 actor: read statement avoids changes/last-row probes", () => {
       return {
         columnNames: ["id"],
         raw: () => [[1]],
+        close() {},
         rowsRead: 1,
         rowsWritten: 0,
       };
@@ -550,6 +585,7 @@ test("D1 actor: write statement uses rowsWritten and only probes last row id onc
       return {
         columnNames: [],
         raw: () => [],
+        close() {},
         rowsRead: 0,
         rowsWritten: 1,
       };
@@ -587,6 +623,7 @@ test("D1 actor: write-looking SQL marks changed_db without a size-before probe",
         return {
           columnNames: [],
           raw: () => [],
+          close() {},
           rowsRead: 0,
           rowsWritten: 0,
         };
@@ -625,6 +662,7 @@ test("D1 actor: idempotent schema DDL only marks changed_db when sqlite_master c
         return {
           columnNames: [],
           raw: () => [],
+          close() {},
           rowsRead: 0,
           rowsWritten: 0,
         };
@@ -669,6 +707,7 @@ test("D1 actor: memoizes existing idempotent schema objects until broad schema m
       return {
         columnNames: [],
         raw: () => [],
+        close() {},
         rowsRead: 0,
         rowsWritten: 0,
       };
@@ -745,6 +784,52 @@ test("D1 actor: bounds positive schema object memo entries and retained names", 
   );
 });
 
+test("D1 actor: exec closes discarded cursors before another statement or metadata read", () => {
+  const actor = Object.create(D1DatabaseActor.prototype);
+  /** @type {string[]} */
+  const calls = [];
+  let open = false;
+  actor.sql = {
+    get databaseSize() {
+      assert.equal(open, false, "cursor must close before metadata reads");
+      return 4096;
+    },
+    exec(/** @type {string} */ sql) {
+      assert.equal(open, false, "previous cursor must close before the next statement");
+      open = true;
+      calls.push(sql);
+      return {
+        raw() { throw new Error("exec must not materialize discarded rows"); },
+        close() { open = false; calls.push("close"); },
+      };
+    },
+  };
+  const result = actor.execStatements([
+    { sql: "select id from t", params: [] },
+    { sql: "drop table t", params: [] },
+  ], { dbKey: "tenant-a:main" });
+  assert.equal(result.changedDb, true);
+  assert.equal(result.payload.count, 2);
+  assert.deepEqual(calls, ["select id from t", "close", "drop table t", "close"]);
+});
+
+test("D1 actor: exec closes earlier cursors and preserves a later execution error", () => {
+  const actor = Object.create(D1DatabaseActor.prototype);
+  const failure = new Error("statement failed");
+  let closes = 0;
+  actor.sql = {
+    exec(/** @type {string} */ sql) {
+      if (sql === "invalid") throw failure;
+      return { close() { closes++; } };
+    },
+  };
+  assert.throws(() => actor.execStatements([
+    { sql: "select id from t", params: [] },
+    { sql: "invalid", params: [] },
+  ], { dbKey: "tenant-a:main" }), (error) => error === failure);
+  assert.equal(closes, 1);
+});
+
 test("D1 actor: exec broad schema mutation clears memo after earlier changed statement", () => {
   const actor = Object.create(D1DatabaseActor.prototype);
   let exists = true;
@@ -765,6 +850,7 @@ test("D1 actor: exec broad schema mutation clears memo after earlier changed sta
       return {
         columnNames: [],
         raw: () => [],
+        close() {},
         rowsRead: 0,
         rowsWritten: 0,
       };
@@ -790,7 +876,7 @@ test("D1 actor: exec reports changed_db from idempotent schema DDL object existe
       if (/^select 1 as found from sqlite_master/i.test(sql)) {
         return { toArray: () => [{ found: 1 }] };
       }
-      return {};
+      return { close() {} };
     },
   };
 
@@ -827,7 +913,7 @@ for (const mode of ["exec", "batch"]) {
           exec(/** @type {string} */ sql, /** @type {unknown[]} */ ...params) {
             if (/^insert into messages\b/i.test(sql)) {
               rows.push({ id: String(params[0]), body: String(params[1]) });
-              return { columnNames: [], raw: () => [], rowsRead: 0, rowsWritten: 1 };
+              return { columnNames: [], raw: () => [], close() {}, rowsRead: 0, rowsWritten: 1 };
             }
             if (/^insert into missing_table\b/i.test(sql)) {
               throw new Error("no such table: missing_table");
@@ -835,7 +921,7 @@ for (const mode of ["exec", "batch"]) {
             if (/^SELECT last_insert_rowid/i.test(sql)) {
               return { toArray: () => [{ last_row_id: rows.length }] };
             }
-            return { columnNames: [], raw: () => [], rowsRead: 0, rowsWritten: 0 };
+            return { columnNames: [], raw: () => [], close() {}, rowsRead: 0, rowsWritten: 0 };
           },
         },
       },
@@ -894,7 +980,7 @@ test("D1 actor: lease budget guard stops the next exec statement and rolls back"
         exec(/** @type {string} */ sql, /** @type {unknown[]} */ ...params) {
           calls.push(sql);
           rows.push({ id: String(params[0]), body: String(params[1]) });
-          return { columnNames: [], raw: () => [], rowsRead: 0, rowsWritten: 1 };
+          return { columnNames: [], raw: () => [], close() {}, rowsRead: 0, rowsWritten: 1 };
         },
       },
     },
@@ -945,7 +1031,7 @@ test("D1 actor: lease budget guard allows statements before the local deadline",
         },
         exec(/** @type {string} */ sql) {
           calls.push(sql);
-          return { columnNames: [], raw: () => [], rowsRead: 0, rowsWritten: 0 };
+          return { columnNames: [], raw: () => [], close() {}, rowsRead: 0, rowsWritten: 0 };
         },
       },
     },
@@ -983,7 +1069,7 @@ test("D1 actor: test clock hook is ignored unless D1_TEST_HOOKS is enabled", asy
         },
         exec() {
           calls += 1;
-          return { columnNames: [], raw: () => [], rowsRead: 0, rowsWritten: 0 };
+          return { columnNames: [], raw: () => [], close() {}, rowsRead: 0, rowsWritten: 0 };
         },
       },
     },
@@ -1019,7 +1105,7 @@ test("D1 actor: lease budget guard prevents a single statement past the local de
         },
         exec() {
           calls += 1;
-          return { columnNames: [], raw: () => [], rowsRead: 0, rowsWritten: 0 };
+          return { columnNames: [], raw: () => [], close() {}, rowsRead: 0, rowsWritten: 0 };
         },
       },
     },
@@ -1068,7 +1154,7 @@ test("D1 actor: lease budget guard does not retry-wrap committed single-statemen
             return { toArray: () => [{ last_row_id: rows.length }] };
           }
           rows.push({ id: String(params[0]), body: String(params[1]) });
-          return { columnNames: [], raw: () => [], rowsRead: 0, rowsWritten: 1 };
+          return { columnNames: [], raw: () => [], close() {}, rowsRead: 0, rowsWritten: 1 };
         },
       },
     },
@@ -1124,7 +1210,7 @@ test("D1 actor: lease budget guard does not retry-wrap committed single-statemen
           if (/^create table if not exists inspections\b/i.test(sql)) {
             exists = true;
           }
-          return { columnNames: [], raw: () => [], rowsRead: 0, rowsWritten: 0 };
+          return { columnNames: [], raw: () => [], close() {}, rowsRead: 0, rowsWritten: 0 };
         },
       },
     },
@@ -1184,12 +1270,12 @@ test("D1 actor: failed transaction clears its advisory schema object memo", asyn
           }
           if (/^create table if not exists inspections\b/i.test(sql)) {
             exists = true;
-            return { columnNames: [], raw: () => [], rowsRead: 0, rowsWritten: 0 };
+            return { columnNames: [], raw: () => [], close() {}, rowsRead: 0, rowsWritten: 0 };
           }
           if (/^insert into missing_table\b/i.test(sql)) {
             throw new Error("no such table: missing_table");
           }
-          return { columnNames: [], raw: () => [], rowsRead: 0, rowsWritten: 0 };
+          return { columnNames: [], raw: () => [], close() {}, rowsRead: 0, rowsWritten: 0 };
         },
       },
     },

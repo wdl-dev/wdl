@@ -24,7 +24,7 @@ Scheduler 负责实际投递：
 - Cron 代码在 `rust/scheduler/src/cron/`。
 - Queue registry、consume、delayed delivery、DLQ 和 orphan 处理在 `rust/scheduler/src/queue/`。
 - Scheduler 在构造 cron runtime worker id 前会用 canonical `wdl-rust-common` grammar 重新校验 projection 的 route namespace、worker name 和 version。非法 cron ref 会在 slot advance 或 runtime dispatch 前移除，cron sweep 也不会从 malformed worker metadata 重新播种 ref。Queue consumer 的 dispatch identity 也会在使用前重新校验；noncanonical identity 会使 projection 不可用，并按 consumer absent 处理，因此 backlog 可能进入 orphan stream。
-- 部署上 scheduler 默认 1 个副本，当前 dispatch 路径具备多副本安全性。增加副本可以提高运行时并发；Terraform 也利用该重叠安全性，先启动健康的 Fargate replacement，再 drain 旧 scheduler task。
+- 部署上 Scheduler 默认 1 个副本；多个副本要求兼容的 dispatch 协议、cron 语义和时区规则。增加副本可以提高运行时并发；Terraform 对兼容更新使用 start-before-stop replacement。
 
 ## 接口
 
@@ -45,6 +45,12 @@ Scheduler 负责实际投递：
 
 - Wrangler simple form：`[triggers] crons = [...]`
 - Runtime handler：`export default { async scheduled(event, env, ctx) {} }`
+- `[[triggers.schedules]]` 的 `timezone` 默认为 `UTC`。请使用 workerd 和 Scheduler 都支持的 IANA 时区名称，如 `America/Los_Angeles` 或 `Asia/Shanghai`。不接受 `+08:00` 等裸偏移或 `PST`、`CST` 等不受支持的缩写。如需固定 UTC+08:00，请使用 `Etc/GMT-8`。
+- `?` 仅可用于日（day-of-month）和星期（day-of-week）字段。分钟、小时和月份字段请使用 `*`。
+- 带步长的范围上界不得超出字段限制，即使步进时不会取到该值。奇数分钟请写成 `1-59/2`，不能写成 `1-60/2`。
+- 单个星期值可写成 `5L` 或 `5#L`。星期范围和步长指定最后一次出现时必须使用 `#L`，例如 `1-5#L` 或 `*/2#L`，不能写成 `1-5L` 或 `*/2L`。
+
+违反上述规则时，deploy 和 promote 都会返回 `400 invalid_request`。受影响的历史版本需要修正配置后重新部署。
 
 内部 runtime dispatch 接口：
 
@@ -67,12 +73,16 @@ Cron 使用 wall-clock 分钟 slot：
 3. Cron ref 带 entry generation。真正 fire 前，scheduler 读取 `crons:<ns>:<worker>` 并比较 `gen`；metadata 缺失、JSON 损坏或 generation 不匹配都会让 ref 变成 stale，并从 slot 中移除。
 4. 原子 claim 会在取得 lease 或修改 slot 前再次精确比较 metadata 和 entry snapshot。并发配置变化会触发一次有界重读和重新计算；如果配置再次变化，scheduler 会保留 source ref 给后续 tick，并记录 `config_changed_deferred`。
 5. Scheduler 会先原子地 lease ref、从当前 slot 移除、加入下一个 slot，然后才调用 runtime。这个顺序保证每个 slot 只 fire 一次，并且 runtime/network 失败不会变成自动 cron retry。
-6. 如果某个 ref 滞留在早于当前 wall-clock slot 的旧 slot 中，scheduler 只把它 advance 到下一个 future slot，不会 fire。也就是说 outage 或 scheduler 长时间停顿期间错过的 cron event 会被跳过，而不是补发。
+6. Scheduler 在 fire 前，按当前时区规则核对该 slot 是否是有效 cron occurrence。错过的 slot 或已不匹配的投影只会被原子推进到下一个 future slot，不会 fire，因此停机期间错过的 event 和时区规则更新后过时的投影都不会补发。校验与推进使用相同的 occurrence 搜索，保留 DST 跳时补偿和重复小时策略，而不是只比较时钟字段。
 7. 发给 runtime 的 `scheduledTime` 是 slot timestamp，不是 POST 时间。`cron_queue_lag_ms` 衡量 scheduler 相对该 slot 晚了多久。
 
 因此 cron 语义是 Cloudflare 风格的 best-effort scheduled event：分钟对齐、不 catch-up replay、允许 overlap，用户 handler 失败只作为 outcome 上报，不由 scheduler 重试。Scheduler 会在 JSON parsing 前以固定 256 KiB body limit 流式读取 cron 和 Queue Runtime response；超限 response 会成为 cron dispatch error 或 Queue retry-all transport failure，但已经取得的 HTTP 413 仍是权威状态，即使 diagnostic body 无法保留，多消息 Queue batch 仍拆分，单消息仍按终态处理。Tenant error text 不能让 Scheduler 无界缓冲 response。
 
-Control 与 scheduler 使用相同的 DST 预期，由 `tests/fixtures/cron-parity.json` 固定。落入春季跳时区间的固定本地时间，会在当天跳时后的第一个有效时间触发；跳时区间之前的固定时间不会在跳时结束后重复触发。秋季回拨时重复出现的固定本地时间只在第一次出现时触发，interval pattern 则可以在重复小时的两次出现中触发。这些时区规则不改变 scheduler 对故障期间错过 slot 的不补发策略。Day-of-week 字段中的 `0L` 和 `7L` 均表示当月最后一个星期日。
+Control 与 Scheduler 共用 `tests/fixtures/cron-parity.json` 中的用例。落入春季跳时区间的固定本地时间，会在当天跳时后的第一个有效时间触发；跳时区间之前的固定时间不会在跳时结束后重复触发。秋季回拨时重复出现的固定本地时间只在第一次出现时触发，interval pattern 则可以在重复小时的两次出现中触发。这些时区规则不改变 Scheduler 对故障期间错过 slot 的不补发策略。Day-of-week 字段中的 `0L` 和 `7L` 均表示当月最后一个星期日，`SUN-SUN` 仅匹配星期日。Day-of-month 字段中的 `L,LW` 匹配当月最后一天和最后一个工作日；两者重合时只触发一次。
+
+Rust Croner 使用 Jiff 及内置 IANA 时区数据库，Scheduler 的 scratch 镜像不依赖操作系统 zoneinfo 文件。Control 根据该数据库的名称列表忽略大小写进行校验，但计算 cron ID 时保留原始拼写。若 Jiff 升级改变名称列表，`control_timezones_match_jiff` 测试会输出替换模块。
+
+cron 语义或时区数据更新可以在不改变 expression 或 generation 的情况下改变未来的 UTC 触发时间。如果两个版本对同一表达式和时区算出的触发时间不同，Scheduler 副本不得跨版本重叠。请遵循 [Scheduler 升级流程](#部署--rollout-注意事项)。过时投影会在被检查时推进，无需清空 cron 定义或保留第二套时区数据库。
 
 Queue dispatch 是 stream-driven，不是 wall-clock driven：
 
@@ -185,6 +195,17 @@ Runtime tail logs 也会为 loaded worker 执行输出 `worker_scheduled` 和 `w
 
 ## 部署 / Rollout 注意事项
 
+如果发布改变了 Scheduler 计算 cron 表达式或时区的规则，则需要单独暂停 Scheduler。升级前，对照新旧规则，检查切换窗口附近受影响的每次本地 cron 触发所对应的两个 UTC 时刻。尽量在两个时刻之前完成切换，或在两者之后再开始。租约按 UTC slot 隔离，即使新旧 Scheduler 从不同时运行，在两个时刻之间切换也可能导致同一次本地定时任务重复执行（新时刻推迟）或漏执行（新时刻提前）。
+
+ECS 在这种变更中应覆盖默认的 start-before-stop 流程：
+
+1. 记录 Scheduler 原副本数，将新镜像配置和 `scheduler_desired_count = 0` 一起应用。
+2. 确认没有 running/pending Scheduler task、所有旧 Scheduler task 已停止，且 service 已选择新的 Scheduler revision。
+3. 立即恢复原 Scheduler 副本数，再确认启动 reconciliation 和 dispatch 正常。其他协议兼容的服务无需先完成滚动更新，Scheduler 即可恢复。
+
+其他服务仍可采用正常 rollout。单独暂停 Scheduler 会延迟 cron、queue、Workflow 和 DO alarm dispatch；错过的 cron event 不会补发。仅在 Control 和 Scheduler 均支持新 cron 语法后再使用它。
+如果同次发布还改变了 Scheduler 对 runtime 或 backend 的调用协议，则应在恢复 Scheduler 前遵循该发布的 reader-before-writer gate。
+
 - 跨 tier queue 和 cron 合同变化遵循 [infra rollout 注意事项](infra.zh.md#部署--rollout-注意事项)中的 reader-before-writer 流程。
 - Cron discovery index 有一次性 backfill 路径。`cron:index:workers:backfilled` 存在后，control writer 负责维护 discovery projection。
 - Queue index 是非权威、可修复的。任何创建 queue stream、delayed queue 或 consumer projection 的新 writer，都必须添加对应 index member。
@@ -213,6 +234,7 @@ Runtime tail logs 也会为 loaded worker 执行输出 `worker_scheduled` 和 `w
 ## 已知约束和非目标
 
 - Cron 是分钟对齐、best-effort，不回放 missed fire。
+- 如果 DST 跳时区间结束于次日零点，Control 可能跳过区间内的固定时间，而 Scheduler 在次日符合日期条件时可将其投影到该零点。实际派发由 Scheduler 负责。
 - Cron 允许 overlap。
 - Queue `max_batch_timeout_ms` 还不是真正的聚合窗口。
 - Queue `contentType = "v8"` 被拒绝。

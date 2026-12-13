@@ -277,6 +277,13 @@ and version delete referrer checks deterministic. Runtime revalidates the persis
 pinned version with the canonical positive JavaScript-safe-integer grammar before
 materializing the binding.
 
+Service RPC deserializes `Request` values under each receiver's compatibility flags.
+The static user/system/do-runtime hosts enable `fetch_redirect_error` so they can
+forward `redirect: "error"` arguments and results without changing them. Each tenant
+receiver must independently enable this behavior by flag or compatibility date
+(`2026-12-22` or later, unless explicitly disabled).
+Existing `follow` and `manual` request behavior is unchanged.
+
 Cross-namespace service bindings require a target `[[exports]]` entry for the bound
 entrypoint, including `entrypoint = "default"` for the default export. The entry's
 `allowed_callers` controls cross-namespace access; `["*"]` opens the entrypoint to any
@@ -296,7 +303,15 @@ public traffic for platform-tier namespaces before Redis lookup.
 ## Redis / Storage Contracts
 
 Runtime reads immutable bundle and metadata keys from DB 0 through `redis-proxy`.
-Data-plane bindings use their own storage:
+The Runtime and DO loaders, KV, Queue, AI resolver and live-tail clients send
+authenticated requests only to the configured proxy. They use `redirect: "manual"`
+and reject every 3xx, even without `Location`, discarding the body before decoding.
+The loaders and AI resolver do not retry this protocol failure. KV reads classify
+it as an infrastructure failure, writes and sends fail without replay, and tail
+forwarding remains best-effort. Tenant fetch and Service Binding redirects are
+independent of this policy.
+
+Storage and binding contracts:
 
 - Each redis-proxy keeps two physical connection managers in its control logical pool
   and two in its data logical pool, selecting one manager per operation in round-robin
@@ -456,8 +471,10 @@ Runtime emits request logs and metrics for loading, binding operations, AI pool 
 `redis-proxy` calls, workflow replay cache, loader evictions, and dispatch envelopes. Tail worker
 emits structured stdout for console/exception capture and forwards to `wdl tail` only
 when a matching active tail session exists. This buffered tail pipeline does not export
-tracing spans; WDL has no streaming-tail span sink. `tail_worker_user_spans` is obsolete
-and would not supply that sink.
+tracing spans; WDL configures no streaming-tail span sink and explicitly disables
+native OTLP with `tracing = ()`. See the [telemetry environment contract](infra.md#observability)
+before enabling automatic instrumentation for the containers.
+`tail_worker_user_spans` is obsolete and would not supply that sink.
 
 Native per-call JSRPC tracing is active in the bundled workerd implementation; it
 does not turn the buffered tail pipeline into a span exporter.

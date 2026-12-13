@@ -14,15 +14,14 @@ import {
 } from "shared-ns-pattern";
 import {
   LEGACY_ERROR_SERIALIZATION_FLAG,
+  MAX_WORKER_COMPATIBILITY_DATE,
   MIN_DYNAMIC_WORKER_COMPATIBILITY_DATE,
   firstWdlUnsupportedCompatFlag,
   firstWorkerdExperimentalCompatFlag,
 } from "shared-workerd-compat-flags";
 import { normalizeBindings, validateBindings } from "control-bindings";
-import { parseWorkerdDependencyVersion } from "control-lib";
 import { WORKFLOW_DEFINITIONS_MAX_COUNT, workflowDeclarationsFit } from "control-workflow-definitions";
 import { assertCanonicalBase64 } from "base64.js";
-import PACKAGE_JSON_SOURCE from "wdl-package-json-source";
 
 class BundleConfigError extends Error {
   /** @param {number} status @param {string} code @param {string} message */
@@ -37,20 +36,6 @@ const nodeBuffer = /** @type {{ Buffer: WdlNodeBufferConstructor }} */ (
   /** @type {unknown} */ (globalThis)
 ).Buffer;
 const COMPATIBILITY_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
-
-/** @param {string} source */
-export function maxWorkerCompatibilityDateFromPackageJson(source) {
-  const version = parseWorkerdDependencyVersion(source);
-  if (!version) return null;
-  const max = new Date(Date.UTC(version.year, version.month - 1, version.day + 7));
-  return utcDateString(max);
-}
-
-const maxWorkerCompatibilityDate = maxWorkerCompatibilityDateFromPackageJson(PACKAGE_JSON_SOURCE);
-if (!maxWorkerCompatibilityDate) {
-  throw new Error("Unable to derive maximum compatibilityDate from bundled workerd dependency");
-}
-export const MAX_WORKER_COMPATIBILITY_DATE = maxWorkerCompatibilityDate;
 
 /**
  * @param {Date} date

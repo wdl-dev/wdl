@@ -17,9 +17,9 @@ path = "src/main.rs"
 
 [dependencies]
 axum = { workspace = true, features = ["http1", "json", "tokio"] }
-chrono = { workspace = true, features = ["clock"] }
-chrono-tz = "0.10"
-croner = "4.0"
+croner = { version = "5.0.2", default-features = false, features = ["jiff"] }
+# Scheduler ships in scratch, with no host zoneinfo files.
+jiff = { workspace = true, features = ["tzdb-bundle-always"] }
 futures-util = { workspace = true, features = ["std"] }
 redis = { workspace = true, features = ["tokio-comp", "streams", "connection-manager"] }
 reqwest = { workspace = true, features = ["json"] }

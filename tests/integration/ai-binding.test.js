@@ -1039,6 +1039,83 @@ test("AI WebSocket rejects oversized text and binary frames and releases capacit
   assert.equal(userRuntimeAiMetric("wdl_ai_pool_events_total", "websocket", "frame_limit"), beforeLimit + frames.length);
 });
 
+test("AI WebSocket bounds the native queue for an unaccepted tenant consumer and releases its permit", async () => {
+  const ns = uniqueNs("ai-ws-slow-consumer");
+  const provider = await adminPut(`/ns/${ns}/ai/providers/xai`, {
+    kind: "xai",
+    models: {
+      backlog: { ...PROVIDERS.xai.record.models.realtime, upstreamModel: "grok-test-backlog" },
+    },
+  });
+  assertStatus(provider, 200, "backlog provider create");
+  assertStatus(await adminPut(`/ns/${ns}/ai/providers/xai/credential`, {
+    revision: provider.json.provider.revision,
+    credential: PROVIDERS.xai.credential,
+  }), 200, "backlog provider credential");
+  await deployAndPromote(ns, "backlog", {
+    bindings: { AI: { type: "ai" } },
+    code: `
+      let release = () => {};
+      export default {
+        async fetch(request, env) {
+          if (new URL(request.url).pathname === "/release") {
+            release();
+            return new Response("released");
+          }
+          const gate = Promise.withResolvers();
+          release = gate.resolve;
+          const response = await env.AI.run("xai/backlog", null, { websocket: true });
+          const socket = response.webSocket;
+          socket.binaryType = "arraybuffer";
+          let frames = 0;
+          let bytes = 0;
+          socket.addEventListener("message", (event) => {
+            frames += 1;
+            bytes += event.data.byteLength;
+          });
+          const closed = new Promise((resolve) => socket.addEventListener("close", (event) => {
+            resolve({ code: event.code, reason: event.reason });
+          }));
+          // Keep this HTTP request live until the control request releases it.
+          let timer;
+          const timeout = new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error("AI backlog probe timed out")), 15_000);
+          });
+          try {
+            await Promise.race([gate.promise, timeout]);
+            socket.accept();
+            return Response.json({ close: await Promise.race([closed, timeout]), frames, bytes });
+          } finally {
+            clearTimeout(timer);
+            release = () => {};
+            try { socket.close(1000, "probe complete"); } catch {}
+          }
+        },
+      };
+    `,
+  });
+  const baseline = userRuntimeAiMetric("wdl_ai_pool_in_use", "websocket");
+  const beforeOverflow = userRuntimeAiMetric("wdl_ai_pool_events_total", "websocket", "outgoing_buffer_overflow");
+  const beforeAcquired = userRuntimeAiMetric("wdl_ai_pool_events_total", "websocket", "acquired");
+  const pending = gatewayFetch(ns, "/backlog");
+  void pending.catch(() => {});
+  try {
+    await waitUntil("unaccepted tenant consumer reaches the native queue cap", () =>
+      userRuntimeAiMetric("wdl_ai_pool_events_total", "websocket", "outgoing_buffer_overflow") === beforeOverflow + 1,
+    { timeoutMs: 10_000, intervalMs: 100 });
+    assert.equal(userRuntimeAiMetric("wdl_ai_pool_in_use", "websocket"), baseline);
+    assertStatus(await gatewayFetch(ns, "/backlog/release"), 200, "release the slow AI consumer");
+    const result = await readIntegrationJson(await pending, 200, "slow AI consumer result");
+    assert.deepEqual(result.close, { code: 1013, reason: "AI websocket send buffer full" });
+    assert.ok(result.frames >= 32 && result.frames < 48, "the producer burst must be bounded");
+    assert.equal(result.bytes, result.frames * 1024 * 1024);
+    assert.equal(userRuntimeAiMetric("wdl_ai_pool_events_total", "websocket", "acquired"), beforeAcquired + 1);
+  } finally {
+    await gatewayFetch(ns, "/backlog/release");
+    await pending;
+  }
+});
+
 test("AI binding bridges agent and Realtime WebSockets with bounded lifecycle", async () => {
   const { ns } = await setupAiNamespace("ai-ws");
   const baseline = userRuntimeAiMetric("wdl_ai_pool_in_use", "websocket");

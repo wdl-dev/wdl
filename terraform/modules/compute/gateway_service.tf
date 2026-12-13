@@ -12,6 +12,7 @@ resource "aws_ecs_task_definition" "gateway" {
     operating_system_family = "LINUX"
   }
 
+  # ECS deregisters managed ALB targets before SIGTERM, including Fargate Spot notices.
   container_definitions = jsonencode([{
     name        = "gateway"
     image       = var.workerd_image

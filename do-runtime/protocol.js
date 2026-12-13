@@ -597,6 +597,8 @@ export function buildForwardRequest(spec) {
   /** @type {RequestInit} */
   const init = {
     method: spec.method,
+    // Return tenant redirects through the host actor to the caller's native Fetcher.
+    redirect: "manual",
     headers: spec.headers,
     ...(body == null ? {} : { body: /** @type {BodyInit} */ (body) }),
   };
@@ -667,6 +669,7 @@ export function buildLocalActorRequest(url, invoke, requestId = null) {
   const { invoke: metadata, bodyBytes } = invokeWithoutBodyBytes(invoke);
   return new Request(url, {
     method: "POST",
+    redirect: "manual",
     headers: localActorHeaders(requestId),
     body: encodeInvokeEnvelope(metadata, bodyBytes),
   });
@@ -759,6 +762,7 @@ export function encodeDoInvokeRequest(invoke) {
 export function buildAlarmRequest(alarm, requestId) {
   return new Request(ALARM_INTERNAL_URL, {
     method: "POST",
+    redirect: "manual",
     headers: {
       "content-type": "application/json",
       [ALARM_INTERNAL_HEADER]: "1",
@@ -775,6 +779,7 @@ export function buildAlarmRequest(alarm, requestId) {
 export function buildRpcRequest(rpc, requestId) {
   return new Request(RPC_INTERNAL_URL, {
     method: "POST",
+    redirect: "manual",
     headers: {
       "content-type": "application/json",
       [RPC_INTERNAL_HEADER]: "1",

@@ -39,6 +39,7 @@ import {
   redisScriptFlush,
   redisSMembers,
 } from "./helpers/redis.js";
+import { prometheusCounter } from "./helpers/prometheus.js";
 
 setupIntegrationSuite();
 
@@ -86,6 +87,45 @@ test("deploy rejects invalid cron expression with 400", async () => {
   });
   assert.equal(d.status, 400);
   assert.match(d.json.message, /invalid expression/);
+});
+
+test("cron deploy accepts '?' only in day-of-month and day-of-week", async () => {
+  const ns = uniqueNs("cronfields");
+  for (const cron of ["? * * * *", "0 ? * * *", "0 9 * ? *"]) {
+    const d = await adminPost(`/ns/${ns}/worker/w/deploy`, { code: NOP, crons: [{ cron }] });
+    assert.equal(d.status, 400, cron);
+    assert.equal(d.json.error, "invalid_request");
+    assert.match(d.json.message, /use '\*' instead of '\?'/);
+  }
+  const version = await deployAndPromoteWithCrons(ns, "w", [
+    { cron: "0 9 ? * MON" }, { cron: "0 9 1 * ?" },
+  ]);
+  assert.equal(version, "v1");
+});
+
+test("cron deploy rejects unsupported Scheduler time zones and ranges before version allocation", async () => {
+  const ns = uniqueNs("cronzone");
+  const cron = "0 9 * * *";
+  for (const { trigger, reason } of [
+    { trigger: { cron, timezone: "+08:00" }, reason: /named IANA time zone/ },
+    { trigger: { cron, timezone: "PST" }, reason: /named IANA time zone/ },
+    { trigger: { cron, timezone: "CST" }, reason: /named IANA time zone/ },
+    { trigger: { cron: "0 9 * * 1-5L", timezone: "UTC" }, reason: /#L/ },
+    { trigger: { cron: "1-60/2 * * * *", timezone: "UTC" }, reason: /range end 60 exceeds 59/ },
+  ]) {
+    const d = await adminPost(`/ns/${ns}/worker/w/deploy`, { code: NOP, crons: [trigger] });
+    assertStatus(d, 400, `cron ${trigger.cron} in ${trigger.timezone}`);
+    assert.equal(d.json.error, "invalid_request");
+    assert.match(d.json.message, reason);
+  }
+
+  const valid = [{ cron, timezone: "Etc/GMT-8" }, { cron: "0 9 * * 1-5#L", timezone: "us/pacific" }];
+  assert.equal(await deployAndPromoteWithCrons(ns, "w", valid), "v1");
+  for (const trigger of valid) {
+    const entry = cronHashJsonField(ns, cronId(trigger.cron, trigger.timezone));
+    assert.equal(entry.timezone, trigger.timezone);
+    assert.equal(entry.cron, trigger.cron);
+  }
 });
 
 test("deploy rejects unknown timezone with 400", async () => {
@@ -394,60 +434,80 @@ test("runtime POST /_scheduled rejects malformed body with 400", async () => {
   assert.equal(res.status, 400);
 });
 
-test("scheduler: last-Sunday ref is fired, pre-advanced, and reaches worker.scheduled()", async () => {
+test("scheduler: a matching ref is fired, pre-advanced, and reaches worker.scheduled()", async () => {
   const ns = uniqueNs("schsidecar");
-  const month = ((new Date().getUTCMonth() + 6) % 12) + 1;
-  const cron = `0 0 * ${month} 7L`;
-  // A distant month keeps natural firing from racing the seeded slot.
-  await deployAndPromoteWithCrons(ns, "w", [
-    { cron, timezone: "UTC" },
-  ]);
-
-  // Swap the NOP for SCHEDULED_RECORDER; same cron, gen is preserved.
-  const d = await adminPost(`/ns/${ns}/worker/w/deploy`, {
-    code: SCHEDULED_RECORDER,
-    crons: [{ cron, timezone: "UTC" }],
-  });
-  assert.ok(d.ok);
-  const p = await adminPost(`/ns/${ns}/worker/w/promote`, { version: d.json.version });
-  assert.ok(p.ok);
-  const activeVersion = d.json.version;
-
-  const id = cronId(cron, "UTC");
-  const hash = redisHGetAll(`crons:${ns}:w`);
-  const entry = redisHashJsonField(hash, id, `crons:${ns}:w ${id}`);
-  const ref = `${ns}:w:${id}:${entry.gen}`;
-
-  await waitForCurrentSlotFixtureWindow();
-  const currentSlot = Math.floor(Date.now() / 60_000) * 60_000;
-  redisSAdd(`cron-slot:${currentSlot}`, ref);
-  redisScriptFlush();
-  const evalshaBefore = redisCommandCalls("evalsha");
-  const scriptLoadsBefore = redisCommandCalls("script load");
-  composeRestart("scheduler");
-
-  await waitUntil("scheduler to fire the seeded ref", async () => {
-    const res = runtimeInternalGetWithHeaders("/", {
-      "x-worker-id": gatewayWorkerId(ns, "w", activeVersion),
+  const cron = "* * * * *";
+  await withServiceStopped("scheduler", async () => {
+    const activeVersion = await deployAndPromote(ns, "w", {
+      code: SCHEDULED_RECORDER,
+      crons: [{ cron, timezone: "UTC" }],
     });
-    if (res.status !== 200) return false;
-    if (res.body === "null") return false;
-    const recorded = responseJson(res);
-    return recorded && recorded.scheduledTime === currentSlot;
-  }, { timeoutMs: 15_000, intervalMs: 500 });
+    const id = cronId(cron, "UTC");
+    const entry = cronHashJsonField(ns, id);
+    const ref = `${ns}:w:${id}:${entry.gen}`;
 
-  const remainingInCurrent = redisSMembers(`cron-slot:${currentSlot}`);
-  assert.equal(remainingInCurrent.includes(ref), false,
-    "ref must have been SREM'd from current slot during pre-advance");
+    await waitForCurrentSlotFixtureWindow(30_000);
+    const currentSlot = Math.floor(Date.now() / 60_000) * 60_000;
+    redisSAdd(`cron-slot:${currentSlot}`, ref);
+    redisScriptFlush();
+    const evalshaBefore = redisCommandCalls("evalsha");
+    const scriptLoadsBefore = redisCommandCalls("script load");
+    composeScale("scheduler", 1);
 
-  const nextSlotKey = redisKeys("cron-slot:*").find((k) => redisSMembers(k).includes(ref));
-  assert.ok(nextSlotKey, "ref must have been advanced into some future slot");
-  const nextSlotMs = Number(nextSlotKey.split(":")[1]);
-  assert.equal(nextSlotMs, nextFireMs(cron, "UTC", currentSlot));
-  assert.equal(redisExpireTime(nextSlotKey), Math.floor(nextSlotMs / 1000) + 600,
-    "advance_ref must EXPIREAT the new slot");
-  assert.ok(redisCommandCalls("evalsha") > evalshaBefore);
-  assert.ok(redisCommandCalls("script load") > scriptLoadsBefore);
+    await waitUntil("scheduler to fire the seeded ref", async () => {
+      const res = runtimeInternalGetWithHeaders("/", {
+        "x-worker-id": gatewayWorkerId(ns, "w", activeVersion),
+      });
+      if (res.status !== 200 || res.body === "null") return false;
+      return responseJson(res).scheduledTime === currentSlot;
+    }, { timeoutMs: 15_000, intervalMs: 500 });
+
+    assert.equal(redisSMembers(`cron-slot:${currentSlot}`).includes(ref), false,
+      "ref must have been SREM'd from current slot during pre-advance");
+    const nextSlotMs = nextFireMs(cron, "UTC", currentSlot);
+    const nextSlotKey = `cron-slot:${nextSlotMs}`;
+    assert.ok(redisSMembers(nextSlotKey).includes(ref), "ref must advance into its next slot");
+    assert.equal(redisExpireTime(nextSlotKey), Math.floor(nextSlotMs / 1000) + 600,
+      "advance_ref must EXPIREAT the new slot");
+    assert.ok(redisCommandCalls("evalsha") > evalshaBefore);
+    assert.ok(redisCommandCalls("script load") > scriptLoadsBefore);
+  });
+});
+
+test("scheduler: a rule-mismatched current slot advances without firing alongside its valid projection", async () => {
+  const ns = uniqueNs("cronoldslot");
+  const month = ((new Date().getUTCMonth() + 6) % 12) + 1;
+  const cron = `0 0 1 ${month} *`;
+  await withServiceStopped("scheduler", async () => {
+    const version = await deployAndPromote(ns, "w", {
+      code: SCHEDULED_RECORDER,
+      crons: [{ cron, timezone: "UTC" }],
+    });
+    const entry = cronHashJsonField(ns, cronId(cron, "UTC"));
+    const ref = `${ns}:w:${cronId(cron, "UTC")}:${entry.gen}`;
+    await waitForCurrentSlotFixtureWindow(30_000);
+    const currentSlot = Math.floor(Date.now() / 60_000) * 60_000;
+    const nextSlot = nextFireMs(cron, "UTC", currentSlot);
+    assert.ok(redisSMembers(`cron-slot:${nextSlot}`).includes(ref));
+    redisSAdd(`cron-slot:${currentSlot}`, ref);
+    composeScale("scheduler", 1);
+
+    await waitUntil("scheduler to skip and advance the obsolete current-slot projection", () =>
+      !redisSMembers(`cron-slot:${currentSlot}`).includes(ref) &&
+      prometheusCounter(schedulerMetricsText(), "wdl_cron_fires_total", {
+        service: "scheduler", outcome: "skipped_stale",
+      }) === 1,
+    { timeoutMs: 15_000, intervalMs: 500 });
+    assert.equal(Math.floor(Date.now() / 60_000) * 60_000, currentSlot,
+      "the projection must be checked while still in the current minute");
+    assert.ok(redisSMembers(`cron-slot:${nextSlot}`).includes(ref),
+      "the valid future projection must be retained");
+    const res = runtimeInternalGetWithHeaders("/", {
+      "x-worker-id": gatewayWorkerId(ns, "w", version),
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.body, "null", "the obsolete projection must not invoke scheduled()");
+  });
 });
 
 test("scheduler: stranded ref (slotMs < currentSlot) is advanced without firing — CF 'skip missed' semantics", async () => {
@@ -543,25 +603,16 @@ test("scheduler: ref with mismatched gen is SREM'd from bucket without firing", 
 
 test("scheduler replicas: due cron ref is claimed by only one replica", async () => {
   const ns = uniqueNs("schreplica");
-  await deployAndPromoteWithCrons(ns, "w", [
-    { cron: "0 0 1 1 *", timezone: "UTC" },
-  ]);
-
-  const d = await adminPost(`/ns/${ns}/worker/w/deploy`, {
-    code: SCHEDULED_COUNTER,
-    crons: [{ cron: "0 0 1 1 *", timezone: "UTC" }],
-  });
-  assertStatus(d, 201, "replica cron deploy");
-  const p = await adminPost(`/ns/${ns}/worker/w/promote`, { version: d.json.version });
-  assertStatus(p, 200, "replica cron promote");
-  const activeVersion = d.json.version;
-
-  const id = cronId("0 0 1 1 *", "UTC");
-  const entry = cronHashJsonField(ns, id);
-  const ref = `${ns}:w:${id}:${entry.gen}`;
-
   await withServiceStopped("scheduler", async () => {
-    await waitForCurrentSlotFixtureWindow();
+    const cron = "* * * * *";
+    const activeVersion = await deployAndPromote(ns, "w", {
+      code: SCHEDULED_COUNTER,
+      crons: [{ cron, timezone: "UTC" }],
+    });
+    const id = cronId(cron, "UTC");
+    const entry = cronHashJsonField(ns, id);
+    const ref = `${ns}:w:${id}:${entry.gen}`;
+    await waitForCurrentSlotFixtureWindow(30_000);
     const currentSlot = Math.floor(Date.now() / 60_000) * 60_000;
     redisSAdd(`cron-slot:${currentSlot}`, ref);
 
@@ -593,11 +644,11 @@ test("scheduler replicas: due cron ref is claimed by only one replica", async ()
 // SADD/EXPIREAT shape must stay idempotent when two replicas start together.
 test("scheduler replicas: sweep() re-seeds cron-slot buckets from the crons hash on boot", async () => {
   const ns = uniqueNs("cronsweep");
-  await deployAndPromoteWithCrons(ns, "w", [
-    { cron: "0 0 1 1 *", timezone: "UTC" },
-  ]);
-
-  const id = cronId("0 0 1 1 *", "UTC");
+  // A distant month keeps the expected slot stable while both replicas restart.
+  const month = ((new Date().getUTCMonth() + 6) % 12) + 1;
+  const cron = `0 0 L,LW ${month} *`;
+  await deployAndPromoteWithCrons(ns, "w", [{ cron, timezone: "UTC" }]);
+  const id = cronId(cron, "UTC");
   const entry = cronHashJsonField(ns, id);
   const ref = `${ns}:w:${id}:${entry.gen}`;
 
@@ -630,7 +681,7 @@ test("scheduler replicas: sweep() re-seeds cron-slot buckets from the crons hash
     }, { timeoutMs: 20_000, intervalMs: 500 });
 
     const reseededKey = redisKeys("cron-slot:*").find((k) => redisSMembers(k).includes(ref));
-    assert.ok(reseededKey, "ref must be reseeded into some bucket");
+    assert.equal(reseededKey, originalSlot, "Scheduler and Control must agree on the L,LW slot");
     assert.ok(
       redisSMembers("cron:index:workers").includes(`crons:${ns}:w`),
       "sweep() must backfill the cron worker discovery index"

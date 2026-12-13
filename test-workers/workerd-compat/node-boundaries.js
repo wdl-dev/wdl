@@ -58,9 +58,11 @@ export const integerConversionBoundaries = {
     const blob = new Blob(["abc"]);
     strictEqual(blob.slice(2147483647.5).size, 0);
     strictEqual(blob.slice(-2147483648.5).size, 3);
-    throws(() => blob.slice(2147483648), TypeError);
-    throws(() => blob.slice(-2147483649), TypeError);
-    // The <=32-bit truncation rule does not relax 64-bit stream lengths.
+    strictEqual(blob.slice(2147483648).size, 0);
+    strictEqual(blob.slice(-2147483649).size, 3);
+    strictEqual(blob.slice(1.5).size, 1);
+    strictEqual(blob.slice(NaN).size, 3);
+    // Blob's WebIDL clamp does not relax stream length validation.
     throws(() => new FixedLengthStream(-0.5), TypeError);
     throws(() => new ReadableStream({}, { highWaterMark: -0.5 }), TypeError);
   },

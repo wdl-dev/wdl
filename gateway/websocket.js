@@ -100,6 +100,7 @@ const RECONNECT_DELAYS_MS = [0, 100, 250, 500, 1000, 2000, 5000];
 const MAX_BUFFERED_CLIENT_MESSAGES = 64;
 const MAX_BUFFERED_CLIENT_MESSAGES_CAP = 1024;
 const MAX_BUFFERED_CLIENT_BYTES = 32 * 1024 * 1024;
+const MAX_OUTGOING_WEBSOCKET_BYTES = 32 * 1024 * 1024;
 const proxyOptionsByEnv = new WeakMap();
 
 /** @param {unknown} value */
@@ -327,6 +328,20 @@ export function proxyGatewayWebSocket(
     closeDownstreamAndUpstream(1013, "websocket send buffer full", "client_buffer_overflow");
   }
 
+  /** @param {WebSocket} target @param {"upstream" | "downstream"} destination @param {number} bytes */
+  function admitOutgoingFrame(target, destination, bytes) {
+    const bufferedBytes = target.bufferedAmount;
+    if (bufferedBytes + bytes <= MAX_OUTGOING_WEBSOCKET_BYTES) return true;
+    record("outgoing_buffer_overflow");
+    recordEvent("warn", "websocket_outgoing_buffer_overflow", {
+      destination,
+      buffered_bytes: bufferedBytes,
+      frame_bytes: bytes,
+    });
+    closeDownstreamAndUpstream(1013, "websocket send buffer full", "outgoing_buffer_overflow");
+    return false;
+  }
+
   /** @param {WebSocket | null} [attachedUpstream] */
   function clearUpstreamErrorFallback(attachedUpstream = null) {
     if (attachedUpstream !== null && upstreamErrorSocket !== attachedUpstream) return false;
@@ -549,7 +564,15 @@ export function proxyGatewayWebSocket(
     attachedUpstream.addEventListener("message", (evt) => {
       if (upstream !== attachedUpstream || upstreamErrorSocket === attachedUpstream) return;
       try {
-        downstream.send(evt.data);
+        const data = evt.data;
+        // UTF-8 needs at most three bytes per UTF-16 code unit, even for lone surrogates.
+        const textFits = typeof data === "string" &&
+          downstream.bufferedAmount + 3 * data.length <= MAX_OUTGOING_WEBSOCKET_BYTES;
+        if (!textFits) {
+          const bytes = typeof data === "string" ? utf8ByteLength(data) : data.byteLength;
+          if (!admitOutgoingFrame(downstream, "downstream", bytes)) return;
+        }
+        downstream.send(data);
       } catch {
         recordEvent("warn", "websocket_downstream_send_failed");
         closeDownstreamAndUpstream(1011, "downstream send failed", "downstream_error");
@@ -657,6 +680,7 @@ export function proxyGatewayWebSocket(
     const current = upstream || await reconnectWithBudget();
     if (message.data === null) return;
     if (!current) throw new Error("WebSocket upstream unavailable");
+    if (!admitOutgoingFrame(current, "upstream", message.bytes)) return;
     try {
       current.send(message.data);
     } catch {
@@ -672,6 +696,7 @@ export function proxyGatewayWebSocket(
       const reconnected = await reconnectWithBudget();
       if (message.data === null) return;
       if (!reconnected) throw new Error("WebSocket upstream unavailable");
+      if (!admitOutgoingFrame(reconnected, "upstream", message.bytes)) return;
       // A second send failure is terminal for this client frame; the caller
       // records reconnect_failed and closes the public socket rather than
       // retrying indefinitely and reordering later client frames.

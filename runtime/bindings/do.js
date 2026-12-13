@@ -85,8 +85,10 @@ export class DurableObjectNamespace extends WorkerEntrypoint {
     // Binding-scoped calls intentionally start fresh internal requests; owner
     // forwarding, if needed, will add and enforce hop-count headers.
     if (isWebSocketUpgrade(request)) {
+      /** @type {RequestInit} */
       const init = {
         method: "GET",
+        redirect: "manual",
         headers: withInternalAuth(connectHeaders(props, objectName, request, requestId), doBinding(this).env),
       };
       const hintKey = doOwnerHintCacheKey(props, objectName);

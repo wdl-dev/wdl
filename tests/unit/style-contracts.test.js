@@ -2323,7 +2323,8 @@ test("Kubernetes base WDL containers pull published images", () => {
     );
     for (const resource of resources) {
       if (resource.kind !== "Deployment" && resource.kind !== "StatefulSet") continue;
-      for (const container of resource.spec?.template?.spec?.containers ?? []) {
+      const pod = resource.spec?.template?.spec;
+      for (const container of [...(pod?.containers ?? []), ...(pod?.initContainers ?? [])]) {
         if (!wdlContainerNames.has(container.name)) continue;
         foundWdlContainer = true;
         assert.match(container.image, /^docker\.io\/getwdl\/wdl-(?:rust|workerd):latest$/u, file);
@@ -2495,14 +2496,15 @@ test("Kubernetes runtime families pin the redis-proxy functional contract", () =
   const sidecars = files.map((file) => {
     const resources = /** @type {Array<{
      *   kind?: string,
-     *   spec?: { template?: { spec?: { containers?: Array<Record<string, unknown>> } } },
+     *   spec?: { template?: { spec?: { containers?: Array<Record<string, unknown>>, initContainers?: Array<Record<string, unknown>> } } },
      * }>} */ (yamlDocuments(file).map((document) => document.toJS()));
     const workload = resources.find((resource) =>
       resource.kind === "Deployment" || resource.kind === "StatefulSet"
     );
     assert.ok(workload, `${file} must contain a Deployment or StatefulSet`);
-    const sidecar = workload.spec?.template?.spec?.containers
-      ?.find((container) => container.name === "redis-proxy");
+    const pod = workload.spec?.template?.spec;
+    const sidecar = [...(pod?.containers ?? []), ...(pod?.initContainers ?? [])]
+      .find((container) => container.name === "redis-proxy");
     assert.ok(sidecar, `${file} must contain the redis-proxy sidecar`);
     return sidecar;
   });
@@ -2751,6 +2753,8 @@ test("workerd experimental process access stays limited to workerLoader tiers", 
     const source = readRepoFile(file);
     assert.doesNotMatch(source, /compatibilityFlags\s*=\s*\[[^\]]*"experimental"/, file);
     assert.doesNotMatch(source, /allow_irrevocable_stub_storage/, file);
+    // An explicit empty struct prevents workerd's OTEL environment fallback.
+    assert.match(withoutCapnpLineComments(source), /\btracing\s*=\s*\(\s*\)\s*,/, file);
   }
 });
 
@@ -3680,6 +3684,28 @@ test("binding-scoped host Fetchers receive caller disconnect signals", () => {
   }
 });
 
+test("Service RPC forwarding hosts accept redirect-error Requests", () => {
+  // Request RPC deserialization uses the receiver's compatibility flags, even
+  // when that receiver is only the platform's forwarding hop.
+  /** @type {Array<[string, string[]]>} */
+  const hosts = [
+    ["runtime/config-user.capnp", ["loaderWorker"]],
+    ["runtime/config-system.capnp", ["loaderWorker"]],
+    ["do-runtime/config.capnp", ["doRuntimeWorker", "doRuntimeEvictableWorker"]],
+  ];
+  for (const [file, workers] of hosts) {
+    const source = withoutCapnpLineComments(readRepoFile(file));
+    for (const worker of workers) {
+      const block = source.match(new RegExp(`const ${worker}[^=]*= \\(([\\s\\S]*?)\\n\\);`))?.[1];
+      assert.ok(block, `${file}: ${worker}`);
+      const flagsSource = block.match(/compatibilityFlags\s*=\s*(\[[^\]]*\])/u)?.[1];
+      assert.ok(flagsSource, `${file}: ${worker} flags`);
+      const flags = JSON.parse(flagsSource);
+      assert.ok(flags.includes("fetch_redirect_error"), `${file}: ${worker}`);
+    }
+  }
+});
+
 test("queue delay cap literals stay aligned across standalone tiers", () => {
   const expected = "86_400";
   for (const file of ["control/lib.js", "runtime/lib.js", "rust/scheduler/src/queue/mod.rs"]) {
@@ -3711,7 +3737,7 @@ test("Docker images build from pinned public base images", () => {
   assert.match(rustDockerfile, /FROM rust:1-alpine AS rust-base/);
   // The runtime stage extracts the workerd binary from the npm package so
   // it can ship without a node_modules tree or Node runtime.
-  assert.match(workerdDockerfile, /cp -L \/app\/node_modules\/\.bin\/workerd \/workerd/);
+  assert.match(workerdDockerfile, /cp "\$\(node -p 'require\("workerd"\)\.default'\)" \/workerd/);
   assert.match(workerdDockerfile, /COPY --from=supervisor-build \/d1-supervisor/);
   assert.match(workerdDockerfile, /COPY --from=supervisor-build \/do-supervisor/);
   assert.match(workerdDockerfile, /COPY --from=supervisor-build \/http-hc/);

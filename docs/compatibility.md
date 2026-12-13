@@ -34,7 +34,7 @@ Each row separates four compatibility claims:
 | WebSocket upgrade | Supported | WebSocket API and 101 response handling inside workerd. | Gateway terminates a local public WebSocket pair and directly forwards to runtime/do-runtime with bounded backend reconnect and client-frame buffering. | Cloudflare disconnects every WebSocket when new code is deployed. Unless a worker opts into `sessionPolicy: "restart"` (which closes its sessions at promotion), WDL keeps gateway-proxied sockets across a promotion while the pinned version's backend stays healthy; only after that backend is lost does Gateway revalidate the active route and, if the pinned version is no longer active, close with `1012` so the client upgrades to the active version. | Gateway rolling still drops physical client sockets; application-level resume is not implemented. Reconnect is application-owned: neither the WebSocket protocol nor the bare API defines a close code that triggers reconnection. |
 | `compatibility_date` / `compatibility_flags` | Partial | workerd feature flags and compatibility behavior where configured in capnp. | CLI/control stores bundle metadata. Dynamic Workers reject explicit `compatibility_date` values earlier than `2026-04-01`; Control also validates that the value is a real `YYYY-MM-DD` date that is not later than the current UTC date or the maximum date supported by the bundled workerd, rejects upstream `$experimental` enable flags such as `experimental` / `unsafe_module`, and rejects `legacy_error_serialization`, `allow_irrevocable_stub_storage`, `new_module_registry`, `no_rpc`, and `streams_disable_constructors`. Redundant positive flags already enabled by date are preserved and accepted when they compile to the same flag set; workerd owns other incompatible combinations at cold load. | WDL treats compatibility metadata as deploy-time platform metadata rather than a complete per-worker historical emulation layer. | No per-worker emulation of every Cloudflare historical behavior; tenant workers cannot opt into upstream experimental-only flags, disable WDL-required enhanced error serialization, Fetcher RPC, or standard stream constructors, persist irrevocable capability stubs, or enable a module registry whose `import.meta.main` identity conflicts with WDL's generated main wrapper. |
 | `nodejs_compat` | Partial | workerd provides Node.js compatibility modules and globals. Starting at compatibility date `2026-08-04`, `nodejs_compat` and `nodejs_compat_v2` are both enabled by default. | CLI carries compatibility flags into metadata. A worker that needs the pre-`2026-08-04` surface must set both `no_nodejs_compat` and `no_nodejs_compat_v2`; disabling only the first leaves the independently defaulted V2 surface enabled. | WDL exposes the workerd-enabled compatibility surface rather than a separate Node.js runtime. | This is not a full Node.js platform contract beyond workerd's enabled surface. `net.BoundSocket` only reserves an isolate-local virtual endpoint; it neither binds an OS listener nor sets the connection's source address. |
-| Execution context and module time | Partial | workerd exposes `ctx.abort(reason?)`, `ctx.tracing.startSpan()`, `ctx.tracing.getActiveSpan()`, `Span.recordException()`, chained span attribute setters, `Span.updateName()`, `Span.setStatus()`, `Span.spanContext()`, and production-like request time. Outside an active request, including top-level module evaluation, `Date.now()`, zero-argument `new Date()`, and `performance.now()` return `0`. | WDL passes the native execution context through generated wrappers and does not emulate wall time during module evaluation. | `ctx.abort()` ends the current stateless invocation; it is distinct from WDL's host-only historical-isolate eviction. | WDL's buffered live tail does not export spans; span export requires a streaming-tail sink that WDL does not provide. `Span.spanContext()` returns ids generated for the current invocation, with `traceFlags` `0`; an inbound `traceparent` does not set them, and they are never exported. |
+| Execution context and module time | Partial | workerd exposes `ctx.abort(reason?)`, `ctx.tracing.startSpan()`, `ctx.tracing.getActiveSpan()`, `Span.recordException()`, chained span attribute setters, `Span.updateName()`, `Span.setStatus()`, `Span.spanContext()`, and production-like request time. Outside an active request, including top-level module evaluation, `Date.now()`, zero-argument `new Date()`, and `performance.now()` return `0`. | WDL passes the native execution context through generated wrappers and does not emulate wall time during module evaluation. | `ctx.abort()` ends the current stateless invocation; it is distinct from WDL's host-only historical-isolate eviction. | WDL's buffered live tail does not export spans; neither a streaming-tail span sink nor the optional native OTLP exporter is configured. `Span.spanContext()` returns ids generated for the current invocation, with `traceFlags` `0`; an inbound `traceparent` does not set them, and they are never exported. |
 | Python Workers modules | Not supported | workerd's `python_workers_314` is non-experimental and is implied by `python_workers` at compatibility dates on or after `2026-09-08`; `auto_inject_python_workers` is experimental and `python_workers_20260817` is removed. | Control rejects `py` module manifests with `python_workers_unsupported`; runtime and do-runtime also fail closed for retained metadata containing `py` modules. | WDL keeps tenant bundles JavaScript/WebAssembly/data only and does not permit cold-load-time Pyodide bootstrap. | Python Workers and mixed JS/Python bundles are unsupported. |
 
 WDL does not generally guarantee workerd downgrades. As best-effort guidance, a target
@@ -50,32 +50,40 @@ into a TCP backend.
 With the full Node process surface enabled, `process.version` and
 `process.versions.node` report Node `22.23.4` by default. The non-experimental
 `nodejs_process_version_24` opt-in reports `24.22.2`; its negative flag is
-`no_nodejs_process_version_24`. Its date default is `2026-11-24`, beyond the
-bundled maximum. These are compatibility identifiers, not a separate Node runtime
-or a guarantee of complete Node 24 APIs. WDL's static workers keep their flags.
+`no_nodejs_process_version_24`. Its date default is `2026-11-24`.
+These are compatibility identifiers, not a separate Node runtime or a guarantee
+of complete Node 24 APIs. WDL's static workers keep their Node compatibility settings.
 Recognized `node:net` read/write failures expose Node-style `code`, `errno`, and
 `syscall` fields; unrecognized failures retain the platform error. The public
 `cloudflare:sockets` error surface is unchanged.
 
-Node stdio initializes on first access. A known upstream limitation can leave
-`process.stdout`, `process.stderr`, and dependent Node modules unusable in that
-isolate if descriptor fields on `Object.prototype` interfere with initialization,
-even after the properties are removed. Ordinary initialization and later request
-reuse work; WDL does not add an eager-initialization workaround. See
-[workerd #8430](https://github.com/cloudflare/workerd/issues/8430).
+For Node filesystem calls, a negative integer length passed to `truncate` or
+`ftruncate` truncates the file to zero bytes. This is distinct from a position
+of `-1` on a file read or write, which uses and advances the current offset.
+
+Node stdio initializes on first access using the upstream TypeScript implementation.
+It buffers partial lines across writes; WDL does not add eager initialization or a
+separate stdio implementation. Ordinary initialization and later request reuse are
+covered by the deployed Node probe.
 
 `ctx.tracing.withActiveSpan(span, callback, ...args)` invokes the callback with
 that active span and preserves its result, including Promise identity. It restores
 the caller's active span after return or throw, while asynchronous continuations
 retain the selected span. It does not end the span or add span export to WDL.
+`Span.addLink()` and `addLinks()` are available without an opt-in, as are bounded
+array attributes. WDL configures neither a streaming-tail span sink nor workerd's
+optional native OTLP exporter.
+Shipping configs explicitly set `tracing = ()` to prevent environment-driven native
+export. Invalid injected telemetry settings can still prevent startup; see the
+[telemetry environment contract](modules/infra.md#observability).
 
 `spec_compliant_dispatch_exceptions` is non-experimental and accepted as an explicit
 opt-in at an earlier valid compatibility date. It keeps listener exceptions from
 escaping `dispatchEvent()` and allows later listeners to run. Its default is tied to
 a worker compatibility date of `2026-09-15` or later unless explicitly disabled, not
-the calendar date. The bundled workerd maximum is `2026-11-23`; Control also rejects
-dates later than the current UTC date. WDL's static workers use `2026-04-24` without
-this opt-in.
+the calendar date. The bundled workerd maximum is `2026-12-24`, as specified by
+the pinned tag's `maximum-compatibility-date.txt`. Control also rejects dates later
+than the current UTC date. WDL's static workers use `2026-04-24` without this opt-in.
 
 Incoming `Request.signal` defaults on from compatibility date `2026-11-17` unless
 `disable_request_signal` is set; earlier dates need `enable_request_signal`.
@@ -87,11 +95,16 @@ the injected main wrapper cannot preserve tenant `import.meta.main`. Explicit
 `new_module_registry` remains rejected; unrelated date defaults are unaffected.
 Native `import.meta.url`, `import.meta.resolve`, and `import.meta.main` are not
 provided at any supported date; build tools may still transform these expressions.
+WDL rejects the experimental `import_defer` flag. Compile TypeScript before upload;
+the obsolete `typescript_strip_types` flag remains experimental and is also rejected.
 
-Native integer conversions up to 32 bits truncate fractions before range checks,
-including at older compatibility dates. This affects APIs such as `Blob.slice()`;
-64-bit stream length conversions retain their existing checks. WDL does not add
-a separate integer-coercion layer.
+Native integer conversions up to 32 bits generally truncate fractions before range
+checks. `Blob.slice()` instead uses WebIDL clamp semantics, including rounding
+fractions and clamping out-of-range values; stream length validation is unchanged.
+`Blob` and `File` support `endings: "native"` for string parts. WDL does not add a
+separate coercion or Blob implementation.
+The native `structuredClone()` accepts iterable transfer lists and rejects non-object
+entries with `TypeError` before transferring any buffers.
 
 `auto_grpc_convert` is non-experimental and accepted as compatibility metadata. It
 does not add Cloudflare's edge gRPC conversion service to WDL.
@@ -102,7 +115,8 @@ not change WDL actor residency; `DO_PREVENT_EVICTION` remains the residency cont
 
 `webcrypto_modern_algorithms` is an accepted, non-experimental opt-in. It exposes
 workerd's native ML-KEM, ML-DSA, `ChaCha20-Poly1305`, `MLKEM768-X25519`,
-`SHA3-256`, `SHA3-384`, `SHA3-512`, and related WebCrypto helpers. The upstream API
+`SHA3-256`, `SHA3-384`, `SHA3-512`, `cSHAKE256` (SHAKE256 mode only),
+`TurboSHAKE256` (default domain only), and related WebCrypto helpers. The upstream API
 follows an evolving draft; WDL does not enable it by default or use it for platform
 secrets.
 
@@ -118,8 +132,30 @@ workerd without an opt-in. WDL forwards Wasm module bytes without rewriting them
 `wasm_source_url_support` preserves the module's path in native Wasm stack frames,
 including errors passed to structured live tail; without it, frames use an anonymous
 `wasm://wasm/` URL. `temporal` exposes the native `Temporal` API. Both are accepted,
-non-experimental opt-ins and default on from compatibility date `2026-12-01`, beyond
-the bundled maximum. Neither is enabled on WDL's static workers.
+non-experimental opt-ins and default on from compatibility date `2026-12-01`.
+Neither is enabled on WDL's static workers.
+
+`websocket_standard_url_and_extensions` is an accepted, non-experimental opt-in
+without a date default. It normalizes absolute URLs, maps HTTP(S) to WS(S), and
+returns empty strings for unselected protocols/extensions. Relative URLs remain
+invalid. Native WebSockets support Blob messages, event-handler attributes and
+`bufferedAmount`; that counter is neither a delivery acknowledgement nor Gateway's
+separate reconnect queue budget.
+
+`fetch_invalid_response_type_error` is an accepted opt-in without a date default:
+invalid response heads and DNS/TLS connection failures reject with `TypeError`
+instead of `Error`. `fetch_redirect_error` enables `redirect: "error"`, rejecting
+redirect responses even without a Location header. It defaults on from compatibility
+date `2026-12-22` unless disabled with `no_fetch_redirect_error`. For a Service RPC
+round trip, both tenant endpoints must enable it by date or flag. The static
+user/system/do-runtime forwarding hosts enable it explicitly without changing
+the loaded workers' flags. For `DurableObjectStub.fetch()`, the caller's native
+Fetcher applies the redirect mode; internal DO hops never follow redirects.
+
+`webcrypto_ed25519_spec_verify` changes wrong-length Ed25519 signatures from an
+`OperationError` to `false`; its date default is `2027-01-12`. With `pedantic_wpt`,
+WebCrypto also rejects missing or mismatched EC JWK curves and Ed25519/X25519
+private JWKs whose public component does not match the private key.
 
 The native `Response` constructor defaults `statusText` to an empty string and rejects
 a locked body stream immediately. Explicit status text is preserved; HTTP status codes
@@ -193,6 +229,13 @@ streams; it does not grant the receiver authority to open arbitrary new connecti
 The creator's outbound restrictions still apply when establishing the connection.
 Privileged workers must not delegate private connections to untrusted code.
 
+`rpc_dispose_cancels_call` is an accepted non-experimental opt-in, with a date
+default of `2027-01-12`. Disposing an in-flight native RPC promise then rejects
+the caller with `AbortError`. It does not roll back writes or stop an already
+running Durable Object method. WDL's custom DO/D1/R2/Workflow promise facades do
+not expose a native disposer; cancellation of a service-binding call also does
+not promise cancellation of every downstream call made by its host forwarder.
+
 Canceling an RPC-transferred readable stream before EOF notifies its source,
 including an idle source. Abandoning an unended native writable stream aborts its
 sink; clean close does not. Releasing a reader lock alone is not cancellation.
@@ -245,7 +288,7 @@ docs:
 | Vectorize, Analytics Engine / Analytics SQL, Browser Rendering, Hyperdrive, Email Workers, Artifacts, Flagship | Not supported | No binding facade, control-plane metadata, or backing service exists in WDL. |
 | R2 multipart upload, customer-provided encryption keys, and Cloudflare-specific checksum behavior | Not supported | The current R2 facade targets S3-compatible object operations needed by WDL workers/assets. Advanced Cloudflare R2 behaviors need explicit design before being documented as compatible. |
 | Queue `contentType = "v8"` and per-consumer `max_concurrency` | Not supported | Queue messages support the documented `json`, `text`, and `bytes` content types; only `v8` is rejected. Dispatch concurrency remains scheduler-owned, and `max_concurrency` is rejected instead of silently ignored. |
-| Incoming TCP/UDP `connect()` handlers | Not supported | WDL configures no tenant raw-TCP or raw-UDP ingress. UDP also requires the worker `experimental` flag, which WDL rejects for tenants. This does not affect outbound `cloudflare:sockets` or delegation of an existing socket over JSRPC. |
+| Incoming TCP/UDP `connect()` handlers | Not supported | WDL configures no tenant raw-TCP or raw-UDP ingress. The non-experimental `udp_ingress` flag defaults on at `2026-12-16`, but does not create an ingress listener. This does not affect outbound `cloudflare:sockets` or delegation of an existing socket over JSRPC. |
 | Upstream experimental and WDL-denied compatibility flags | Not supported | Tenant `compatibility_flags` entries whose upstream workerd flag is marked `$experimental`, plus WDL's explicit deny policies for `allow_irrevocable_stub_storage`, `new_module_registry`, `no_rpc`, and `streams_disable_constructors`, are rejected at deploy and runtime decode. New Module Registry has graduated upstream, but WDL's generated wrapper is the actual dynamic-loader main module and cannot preserve tenant `import.meta.main`; Fetcher RPC and standard stream constructors are required by WDL runtime facades. |
 | Python Workers | Not supported | WDL rejects Python module manifests instead of letting workerd fail at cold-load. |
 | Durable Object cross-script bindings and migration rename/delete semantics | Not supported | WDL DO classes are same-worker only. Storage identity, owner routing, and delete cleanup are WDL-managed rather than Cloudflare migration-compatible. |

@@ -1,5 +1,5 @@
 import { withInternalAuth } from "shared-internal-auth";
-import { discardResponseBody } from "shared-respond";
+import { discardRedirectResponse, discardResponseBody } from "shared-respond";
 
 /**
  * @typedef {{ SERVICE_NAME?: unknown, REDIS_PROXY_URL?: unknown, WDL_INTERNAL_AUTH_TOKEN?: unknown }} RuntimeProxyEnv
@@ -48,30 +48,43 @@ export function proxyEndpoint(base, path, params = {}) {
   return url;
 }
 
+// A fixed Redis proxy endpoint never returns a redirect. Keep only the status:
+// no Location, body, or request credentials belong in the error.
+export class RedisProxyRedirectError extends Error {
+  /** @param {number} status */
+  constructor(status) {
+    super(`Redis proxy returned unexpected status ${status}`);
+    this.status = status;
+  }
+}
+
 /**
+ * Reject all 3xx before handing a response to a caller. Without a status policy
+ * the caller owns other non-2xx responses, including any error body.
  * @param {URL | string} url
  * @param {RequestInit | undefined} init
+ * @param {RuntimeProxyEnv | null | undefined} env
  * @param {{
- *   env: RuntimeProxyEnv | null | undefined,
  *   failurePrefix: string,
  *   okStatuses?: readonly number[],
  *   transportError?: (error: unknown) => unknown,
  *   statusError?: (status: number) => unknown,
- * }} opts
+ * }} [opts]
  */
-export async function proxyFetch(url, init, opts) {
-  const env = opts.env;
+export async function proxyFetch(url, init, env, opts) {
   let res;
   try {
     res = await fetch(url, {
       ...init,
+      redirect: "manual",
       headers: withInternalAuth(init?.headers, env),
     });
+    if (discardRedirectResponse(res)) throw new RedisProxyRedirectError(res.status);
   } catch (error) {
-    if (opts.transportError) throw opts.transportError(error);
+    if (opts?.transportError) throw opts.transportError(error);
     throw error;
   }
-  if (!res.ok && !opts.okStatuses?.includes(res.status)) {
+  if (opts && !res.ok && !opts.okStatuses?.includes(res.status)) {
     await discardResponseBody(res);
     if (opts.statusError) throw opts.statusError(res.status);
     throw new Error(`${opts.failurePrefix} failed with ${res.status}`);

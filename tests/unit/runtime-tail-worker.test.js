@@ -9,11 +9,10 @@ import {
 import { withMockedProperty } from "../helpers/mock-global.js";
 import { installMockFetch, makeRecordingFetch } from "../helpers/mock-fetch.js";
 import { parseJsonObjectRequestBody } from "../helpers/request-body.js";
-import { runtimeProxyBindingStubUrl, sharedInternalAuthUrl } from "../helpers/runtime-proxy-stub.js";
+import { runtimeProxyBindingStubUrl } from "../helpers/runtime-proxy-stub.js";
 import { delay } from "../helpers/timing.js";
 
 const PROXY_BINDING_URL = runtimeProxyBindingStubUrl();
-const SHARED_INTERNAL_AUTH_URL = sharedInternalAuthUrl();
 const SHARED_ERRORS_URL = repositoryFileUrl("shared/errors.js");
 const SHARED_UTF8_URL = repositoryFileUrl("shared/utf8.js");
 const OBSERVABILITY_STUB_SRC = `const createLogger = (service) => (level, event, fields) => /** @type {any} */ (globalThis).__runtimeTailLogs.push({ service, level, event, fields });
@@ -28,7 +27,6 @@ const createLogLevelBinder = () => {
 const forwarderSrc = applyModuleReplacements(readRepositoryFile("runtime/tail-forwarder.js"), [
   [/from "runtime-bindings-proxy";/, `from ${JSON.stringify(PROXY_BINDING_URL)};`],
   [/from "shared-errors";/, `from ${JSON.stringify(SHARED_ERRORS_URL)};`],
-  [/from "shared-internal-auth";/, `from ${JSON.stringify(SHARED_INTERNAL_AUTH_URL)};`],
   [/from "shared-utf8";/, `from ${JSON.stringify(SHARED_UTF8_URL)};`],
 ]);
 const tailWorkerRawSrc = applyModuleReplacements(readRepositoryFile("runtime/tail-worker.js"), [
@@ -432,6 +430,32 @@ function tailAppendPayload(call) {
   assert.equal(typeof json, "string", "tail append body.json must be a string");
   return parseJsonObjectRequestBody({ body: json }, "tail append payload");
 }
+
+test("tail-worker: proxy redirects are discarded without following or failing the caller", async () => {
+  const handler = await freshTailHandler("proxy-redirect");
+  const ctx = fakeCtx();
+  /** @type {Array<{url: string, init: RequestInit}>} */
+  const calls = [];
+  let cancelled = 0;
+  restoreFetch = installMockFetch(makeRecordingFetch(calls, {
+    response: () => {
+      if (calls.length === 2) return Response.json({ active: ["demo:y"] });
+      return new Response(new ReadableStream({ cancel() { cancelled++; } }), {
+        status: 302, headers: { location: "https://unexpected.invalid/tail" },
+      });
+    },
+  }));
+  for (const worker of ["x", "y"]) {
+    await handler.tail([fetchEvent({
+      workerId: `demo:${worker}:v1`, logs: [{ level: "log", message: ["hello"] }],
+    })], TAIL_PROXY_ENV, ctx);
+    await Promise.all(ctx.tasks);
+  }
+  assert.deepEqual(calls.map(({ url, init }) => [new URL(url).pathname, init.redirect]), [
+    ["/logs/tail/active", "manual"], ["/logs/tail/active", "manual"], ["/logs/tail/append", "manual"],
+  ]);
+  assert.equal(cancelled, 2);
+});
 
 test("tail-worker: forwards workerd errorInfo through the active live-tail stream", async () => {
   const calls = makeFetchSpy({ activeSequence: [["demo:x"]] });

@@ -299,6 +299,7 @@ test("normalizes do alarm invoke request", async () => {
   assert.equal("request" in invoke ? invoke.request : undefined, undefined);
 
   const request = buildAlarmRequest(invoke.alarm, "rid-alarm");
+  assert.equal(request.redirect, "manual");
   assert.equal(request.method, "POST");
   assert.equal(request.headers.get("x-wdl-do-internal-alarm"), "1");
   assert.equal(request.headers.get("x-request-id"), "rid-alarm");
@@ -332,6 +333,7 @@ test("builds private rpc dispatch requests", async () => {
 
   assert.equal(request.method, "POST");
   assert.equal(request.url, "https://do.internal/__wdl_rpc");
+  assert.equal(request.redirect, "manual");
   assert.equal(request.headers.get("x-wdl-do-internal-rpc"), "1");
   assert.equal(request.headers.get("x-request-id"), "rid-rpc");
   assert.deepEqual(await request.json(), {
@@ -422,6 +424,7 @@ test("builds forwarded Request for user durable object fetch", async () => {
 
   assert.equal(request.method, "POST");
   assert.equal(request.url, "https://demo.workers.example/messages");
+  assert.equal(request.redirect, "manual");
   assert.equal(request.headers.get("content-type"), "text/plain");
   assert.equal(request.headers.get("x-wdl-do-internal-alarm"), null);
   assert.equal(request.headers.get("x-wdl-do-internal-rpc"), null);
@@ -473,6 +476,7 @@ test("local actor requests preserve body bytes without base64 in metadata", asyn
   }), bytes);
 
   const actorRequest = buildLocalActorRequest("https://do-runtime.internal/invoke", invoke, "req-1");
+  assert.equal(actorRequest.redirect, "manual");
   assert.equal(actorRequest.headers.get("x-request-id"), "req-1");
   assert.equal(actorRequest.headers.get("x-wdl-do-local-envelope"), "binary");
   const envelope = new Uint8Array(await actorRequest.clone().arrayBuffer());

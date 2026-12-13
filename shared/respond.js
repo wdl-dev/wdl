@@ -42,6 +42,17 @@ export async function discardResponseBody(message) {
   }
 }
 
+/** Fixed-destination protocols never consume a 3xx body or trust its metadata.
+ * @param {Response} response
+ */
+export function discardRedirectResponse(response) {
+  if (response.status >= 300 && response.status < 400) {
+    void discardResponseBody(response);
+    return true;
+  }
+  return false;
+}
+
 /**
  * @param {unknown} value
  * @returns {string}

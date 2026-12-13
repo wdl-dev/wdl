@@ -12,7 +12,6 @@ import {
   readBoundedStreamBytes,
 } from "shared-bounded-body";
 import { errorMessage } from "shared-errors";
-import { withInternalAuth } from "shared-internal-auth";
 import { ensureRequestId, logStructured } from "shared-observability";
 import { contentTypeEssence, discardResponseBody, jsonError } from "shared-respond";
 import { utf8ByteLength } from "shared-utf8";
@@ -38,6 +37,8 @@ import {
   createAiWebSocketBridge,
 } from "runtime-bindings-ai-websocket";
 import {
+  RedisProxyRedirectError,
+  proxyFetch,
   requireRedisProxyBaseUrl,
   serviceNameFromEnv,
 } from "runtime-bindings-proxy";
@@ -181,15 +182,15 @@ async function internalAiRequest(binding, path, body, signal, requestId) {
   const base = requireRedisProxyBaseUrl(binding.env, "AI binding");
   for (let attempt = 1; attempt <= AI_RESOLVE_ATTEMPTS; attempt += 1) {
     try {
-      const response = await fetch(`${base}${path}`, {
+      const response = await proxyFetch(`${base}${path}`, {
         method: "POST",
-        headers: withInternalAuth({
+        headers: {
           "content-type": JSON_CONTENT_TYPE,
           "x-request-id": requestId,
-        }, binding.env),
+        },
         body: JSON.stringify(body),
         signal,
-      });
+      }, binding.env);
       const bytes = response.body
         ? await readBoundedStreamBytes(response.body, AI_INTERNAL_RESPONSE_MAX_BYTES, undefined, signal)
         : new Uint8Array();
@@ -217,7 +218,7 @@ async function internalAiRequest(binding, path, body, signal, requestId) {
       return payload;
     } catch (err) {
       if (err instanceof AiBindingError) throw err;
-      if (signal.aborted || attempt === AI_RESOLVE_ATTEMPTS) break;
+      if (err instanceof RedisProxyRedirectError || signal.aborted || attempt === AI_RESOLVE_ATTEMPTS) break;
       await new Promise((resolve) => setTimeout(resolve, 25 * attempt));
     }
   }

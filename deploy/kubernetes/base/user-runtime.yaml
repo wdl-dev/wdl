@@ -36,8 +36,11 @@ spec:
         app.kubernetes.io/name: wdl
         app.kubernetes.io/component: user-runtime
     spec:
-      containers:
+      terminationGracePeriodSeconds: 40
+      # Native sidecars receive SIGTERM only after workerd has stopped.
+      initContainers:
         - name: redis-proxy
+          restartPolicy: Always
           image: docker.io/getwdl/wdl-rust:latest
           imagePullPolicy: Always
           command: ["/redis-proxy"]
@@ -49,6 +52,11 @@ spec:
           ports:
             - name: redis-proxy
               containerPort: 7070
+          startupProbe:
+            exec:
+              command: ["/redis-proxy", "healthcheck"]
+            periodSeconds: 2
+            failureThreshold: 30
           readinessProbe:
             exec:
               command: ["/redis-proxy", "healthcheck"]
@@ -61,6 +69,7 @@ spec:
               memory: 64Mi
             limits:
               memory: 256Mi
+      containers:
         - name: user-runtime
           image: docker.io/getwdl/wdl-workerd:latest
           imagePullPolicy: Always
@@ -76,6 +85,8 @@ spec:
             - secretRef:
                 name: wdl-secrets
           env:
+            - name: WORKERD_SHUTDOWN_DELAY_MS
+              value: "10000"
             - name: REDIS_PROXY_URL
               value: http://127.0.0.1:7070
           ports:

@@ -143,10 +143,11 @@ operator-controlled workload. The Kubernetes and Terraform profiles are deployme
 starting points, not a universal WDL production capacity guarantee. Operators can
 override the settings per runtime service without redefining the binding contract.
 User-runtime and do-runtime have independent pools because they are separate services.
-Workerd exposes no JavaScript queued-byte or WebSocket backpressure signal, so operators
-must size the session pool and runtime memory together for their frame and
-receiver-speed distribution. The code-owned request, response, frame, and aggregate
-byte caps are documented in the [AI module](ai.md).
+Native WebSocket outgoing queues have per-destination byte caps using workerd's
+`bufferedAmount`. They are not process-wide memory reservations, so operators must
+still size the session pool and runtime memory together for their frame and
+receiver-speed distribution. The request, response, frame, cumulative and queued-byte
+caps are documented in the [AI module](ai.md).
 
 AI client source is embedded only by the three base module owners:
 `runtime/config-user.capnp`, `runtime/config-system.capnp`, and
@@ -178,9 +179,10 @@ Stateful storage:
 
 ## Ownership / Failure Semantics
 
-- Scheduler defaults to one replica in deployment, and current dispatch paths are
-  multi-replica safe. Terraform starts its Fargate replacement before draining the old
-  task, so a routine rollout does not intentionally pause scheduling.
+- Scheduler defaults to one replica. Replicas may overlap when dispatch protocols,
+  cron semantics and time-zone rules agree. Terraform normally starts its Fargate
+  replacement before draining the old task; changes to cron timing require the
+  [Scheduler-only zero-capacity rollout](queues-cron.md#deployment--rollout-notes).
 - Workflows is a separate Rust service.
 - By default, Scheduler and Workflows drain in-flight work for up to 25 seconds.
   Compose, Kubernetes, and Terraform ECS pin 30-second stop windows so the platform
@@ -223,8 +225,8 @@ Stateful storage:
   `maximum_percent = 200` and `minimum_healthy_percent = 100`. Wire-compatible D1/DO
   releases safely overlap router tasks while owner lease, generation fencing, and
   supervisor drain control state handoff; release Changelog gates override this default
-  when a wire transition cannot safely overlap. Scheduler overlap is covered by per-path
-  Redis claims and fences.
+  when a wire transition cannot safely overlap. Scheduler's Redis cron claims are
+  scoped to individual slots and cannot deduplicate different projections of one cron.
 - D1/DO and scheduler keep Availability Zone rebalancing disabled so ECS does not
   initiate unrelated owner or control-loop relocation. This setting does not serialize
   an explicit deployment.
@@ -255,7 +257,46 @@ Stateful storage:
   logging contracts.
 - CloudWatch/EFK log ingestion beyond the Terraform defaults is deployment-configured.
 
+Production and local workerd configs explicitly set `tracing = ()`. This disables
+native OTLP export, including the environment fallback; tenant logs continue through
+WDL's structured logging and authorized tail pipeline. Automatic OpenTelemetry
+instrumentation must exclude the WDL workerd containers rather than inject exporter
+settings into them.
+Native export can contain full request URLs and console arguments; it is not governed
+by WDL's live-tail activation and filtering.
+
+Keep `WORKERD_OTEL`, `OTEL_EXPORTER_OTLP_ENDPOINT`,
+`OTEL_EXPORTER_OTLP_PROTOCOL`, `OTEL_EXPORTER_OTLP_HEADERS`, and
+`OTEL_TRACES_SAMPLER_ARG` unset for these containers. Workerd validates supplied
+telemetry settings before honoring explicit `tracing`: valid settings are ignored
+with a warning, but invalid combinations can still prevent startup. In particular,
+`grpc` is not a supported native protocol when an OTLP endpoint is supplied; workerd
+only accepts `http/protobuf` or `http/json`. Setting an endpoint does not opt a WDL
+deployment into native telemetry; that requires a separately reviewed configuration.
+
 ## Deployment / Rollout Notes
+
+Gateway on Kubernetes/Compose, and user-runtime/system-runtime on all three
+platforms, set `WORKERD_SHUTDOWN_DELAY_MS=10000` with a 40-second grace/stop timeout.
+The ECS ALB Gateway leaves the delay unset and uses `stopTimeout = 20`:
+[ECS deregisters ALB targets during `DEACTIVATING`](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-lifecycle-explanation.html),
+before `STOPPING` sends SIGTERM.
+AWS also documents [deregistration before SIGTERM for Fargate Spot notices](https://aws.amazon.com/about-aws/whats-new/2023/02/amazon-elastic-container-service-accuracy-service-load-balancing/).
+This ordering does not guarantee completion of existing connections or eliminate
+all interruption errors.
+
+Kubernetes runs User/System Redis proxies as restartable init sidecars;
+ECS and Compose retain dependency-ordered shutdown. `redis-proxy` has no SIGTERM
+handler and, as container PID 1, can wait for platform SIGKILL. Kubernetes' 40
+seconds is the total Pod upper budget, not a guarantee of graceful exit; each ECS
+proxy has a separate 20-second stop timeout after workerd stops. Before changing
+proxy exit behavior, establish workerd-before-proxy shutdown ordering for DO's
+ordinary Kubernetes sidecar. D1/DO retain supervisor-owned shutdown without the
+workerd delay.
+
+Open WebSockets can consume the full grace; stream completion and delivery of a
+Close frame are not guaranteed.
+See the [Kubernetes version and shutdown requirements](../../deploy/kubernetes/README.md#requirements-and-shutdown).
 
 Cross-tier protocol changes use one dependency-driven procedure rather than a permanent
 service list:

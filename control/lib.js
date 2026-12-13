@@ -14,7 +14,6 @@ import { PLATFORM_TIER_RESERVED_NS, ROLES } from "shared-auth-roles";
 import { errorMessage } from "shared-errors";
 export const NS_RE = new RegExp(`^${NS_PATTERN}$`);
 export const MAX_QUEUE_DELAY_SECONDS = 86_400;
-const WORKERD_DEPENDENCY_VERSION_RE = /^1\.(\d{4})(\d{2})(\d{2})\.(\d+)$/;
 
 /**
  * @typedef {{ callerNs: string, callerWorker: string, callerVersion: string, binding: string }} ReferrerMember
@@ -131,31 +130,6 @@ export function configuredPublicUrl(value) {
   parsed.search = "";
   parsed.hash = "";
   return parsed.href.replace(/\/+$/, "");
-}
-
-/**
- * @param {string} source
- * @returns {{ version: string, year: number, month: number, day: number, patch: number } | null}
- */
-export function parseWorkerdDependencyVersion(source) {
-  let parsed;
-  try {
-    parsed = JSON.parse(source);
-  } catch {
-    return null;
-  }
-  const raw = parsed?.dependencies?.workerd;
-  if (typeof raw !== "string") return null;
-  const version = raw.replace(/^[~^]/, "");
-  const match = WORKERD_DEPENDENCY_VERSION_RE.exec(version);
-  if (!match) return null;
-  return {
-    version,
-    year: Number(match[1]),
-    month: Number(match[2]),
-    day: Number(match[3]),
-    patch: Number(match[4]),
-  };
 }
 
 /** @param {string} source */

@@ -111,8 +111,7 @@ async function sendActions(queue, actions) {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(actions),
-  }, {
-    env: queueBinding(queue).env,
+  }, queueBinding(queue).env, {
     failurePrefix: "Queue proxy send",
   });
 }

@@ -6,8 +6,10 @@ import assert from "node:assert/strict";
 import {
   adminPost,
   assertIntegrationJson,
+  assertStatus,
   deployAndPromote,
   gatewayFetch,
+  hostFetch,
   readIntegrationJson,
   uniqueNs,
   setupIntegrationSuite,
@@ -20,6 +22,7 @@ setupIntegrationSuite();
 const MULTI_ENTRY_TARGET = `
 import { WorkerEntrypoint } from "cloudflare:workers";
 const cancellations = new Map();
+const disposalReleases = new Map();
 export class Auth extends WorkerEntrypoint {
   async verifyToken(token) { return { ok: true, who: "auth", token }; }
   async whoami() { return { entrypoint: "Auth" }; }
@@ -31,6 +34,39 @@ export class Admin extends WorkerEntrypoint {
 export default class extends WorkerEntrypoint {
   async add(a, b) { return a + b; }
   async echo(payload) { return payload; }
+  roundTripRequest(request) {
+    return { request, received: {
+      url: request.url, method: request.method, redirect: request.redirect,
+      marker: request.headers.get("x-probe"),
+    } };
+  }
+  createErrorRequest() {
+    return new Request("https://request.test/created", {
+      method: "POST", redirect: "error", body: "from-target",
+    });
+  }
+  async repeatCallback(callback) { return [await callback(), await callback()]; }
+  async waitForDisposal(id, callback) {
+    const release = Promise.withResolvers();
+    const timer = setTimeout(() => release.reject(new Error("disposal release timed out")), 10_000);
+    disposalReleases.set(id, release.resolve);
+    // The test must still release the target after the outer call is canceled.
+    this.ctx.waitUntil(release.promise);
+    try {
+      await callback.ready();
+      await release.promise;
+      return "completed";
+    } finally {
+      release.resolve();
+      clearTimeout(timer);
+      disposalReleases.delete(id);
+    }
+  }
+  releaseDisposal(id) {
+    const release = disposalReleases.get(id);
+    if (!release) throw new Error("no pending disposal call");
+    release();
+  }
   async caller() { return { callerNs: this.ctx.props.callerNs ?? null }; }
   async boom() { throw new Error("target-said-no"); }
   async cancelReadable(stream) { await stream.cancel("argument cancelled"); }
@@ -54,6 +90,40 @@ export default class extends WorkerEntrypoint {
 }
 `;
 
+const REQUEST_RPC_CALLER = `
+import { DurableObject } from "cloudflare:workers";
+async function describe(request) {
+  return {
+    url: request.url, method: request.method, redirect: request.redirect,
+    marker: request.headers.get("x-probe"), body: await request.text(),
+  };
+}
+async function probe(env) {
+  const request = new Request("https://request.test/argument", {
+    method: "POST", redirect: "error", headers: { "x-probe": "argument" }, body: "from-caller",
+  });
+  const result = await env.T.roundTripRequest(request);
+  const returned = await describe(result.request);
+  const created = await describe(await env.T.createErrorRequest());
+  return Response.json({ received: result.received, returned, created });
+}
+export class RequestProbe extends DurableObject {
+  fetch() { return probe(this.env); }
+}
+export default { fetch(request, env) {
+  return env.PROBE ? env.PROBE.get(env.PROBE.idFromName("request")).fetch(request) : probe(env);
+} };
+`;
+
+const REQUEST_RPC_EXPECTED = {
+  received: { url: "https://request.test/argument", method: "POST", redirect: "error", marker: "argument" },
+  returned: {
+    url: "https://request.test/argument", method: "POST", redirect: "error",
+    marker: "argument", body: "from-caller",
+  },
+  created: { url: "https://request.test/created", method: "POST", redirect: "error", marker: null, body: "from-target" },
+};
+
 const DEFAULT_EXPORTS = (/** @type {string[]} */ allowedCallers) => [
   { entrypoint: "default", allowedCallers },
 ];
@@ -74,6 +144,51 @@ test("arbitrary-method RPC: env.X.myMethod(args) dispatches with structured args
   const body = await readIntegrationJson(res, 200, "arbitrary-method RPC");
   assert.equal(body.a, 5);
   assert.deepEqual(body.b, { nested: { list: [1, 2, 3] }, s: "hi" });
+});
+
+test("redirect-error Requests round-trip through user and DO Service RPC hosts", async () => {
+  const ns = uniqueNs("sbrequest");
+  const compatibility = { compatibilityDate: "2026-04-24", compatibilityFlags: ["fetch_redirect_error"] };
+  await deployAndPromote(ns, "target", { code: MULTI_ENTRY_TARGET, ...compatibility });
+  for (const object of [false, true]) {
+    const name = object ? "object" : "caller";
+    await deployAndPromote(ns, name, {
+      code: REQUEST_RPC_CALLER,
+      ...compatibility,
+      bindings: {
+        T: { type: "service", service: "target" },
+        ...(object ? { PROBE: { type: "do", className: "RequestProbe" } } : {}),
+      },
+    });
+    assert.deepEqual(await readIntegrationJson(await gatewayFetch(ns, `/${name}/`), 200), REQUEST_RPC_EXPECTED, name);
+  }
+  await deployAndPromote(ns, "legacy", {
+    code: workerFetchCallerSource(`
+      try {
+        new Request("https://request.test/", { redirect: "error" });
+        return Response.json({ accepted: true });
+      } catch (error) { return Response.json({ accepted: false, name: error.name }); }
+    `),
+    compatibilityDate: "2026-04-24",
+  });
+  assert.deepEqual(await readIntegrationJson(await gatewayFetch(ns, "/legacy/"), 200), {
+    accepted: false, name: "TypeError",
+  });
+});
+
+test("redirect-error Requests round-trip through the system Service RPC host", async () => {
+  const suffix = uniqueNs("sbrequestsys");
+  const host = `${suffix}.test`;
+  const target = `target-${suffix}`;
+  const caller = `caller-${suffix}`;
+  const compatibility = { compatibilityDate: "2026-04-24", compatibilityFlags: ["fetch_redirect_error"] };
+  assertStatus(await adminPost("/ns/__system__/hosts", { hosts: [host] }), 200);
+  await deployAndPromote("__system__", target, { code: MULTI_ENTRY_TARGET, ...compatibility });
+  await deployAndPromote("__system__", caller, {
+    code: REQUEST_RPC_CALLER, ...compatibility, routes: [`${host}/*`],
+    bindings: { T: { type: "service", service: target } },
+  });
+  assert.deepEqual(await readIntegrationJson(await hostFetch(host, "/probe"), 200), REQUEST_RPC_EXPECTED);
 });
 
 test("service RPC propagates idle stream cancellation and native writable termination", async () => {
@@ -142,6 +257,75 @@ test("service RPC propagates idle stream cancellation and native writable termin
     nativeAbortObserved: true,
     nativeCloseDone: true,
   });
+});
+
+test("native callbacks remain reusable inside a DO critical section through service bindings", async () => {
+  const ns = uniqueNs("sbcritical");
+  await deployAndPromote(ns, "target", { code: MULTI_ENTRY_TARGET });
+  await deployAndPromote(ns, "caller", {
+    code: `
+      import { DurableObject } from "cloudflare:workers";
+      export class Caller extends DurableObject {
+        async fetch() {
+          return this.ctx.blockConcurrencyWhile(async () => {
+            let value = 0;
+            let timer;
+            try {
+              const timeout = new Promise((_, reject) => {
+                timer = setTimeout(() => reject(new Error("RPC callback timed out")), 5000);
+              });
+              return Response.json(await Promise.race([
+                this.env.T.repeatCallback(() => ++value), timeout,
+              ]));
+            } finally { clearTimeout(timer); }
+          });
+        }
+      }
+      export default { fetch(request, env) {
+        return env.DO.get(env.DO.idFromName("caller")).fetch(request);
+      } };
+    `,
+    bindings: { T: { type: "service", service: "target" }, DO: { type: "do", className: "Caller" } },
+  });
+  assert.deepEqual(await readIntegrationJson(await gatewayFetch(ns, "/caller/"), 200), [1, 2]);
+});
+
+test("service RPC disposal acknowledges caller cancellation only with the native opt-in", async () => {
+  const ns = uniqueNs("sbdispose");
+  await deployAndPromote(ns, "target", { code: MULTI_ENTRY_TARGET });
+  for (const enabled of [false, true]) {
+    const name = enabled ? "enabled" : "default";
+    await deployAndPromote(ns, name, {
+      code: `
+        import { RpcTarget } from "cloudflare:workers";
+        export default { async fetch(request, env) {
+          const started = Promise.withResolvers();
+          class Started extends RpcTarget { ready() { started.resolve(); } }
+          const callback = new Started();
+          const id = ${JSON.stringify(name)};
+          const pending = env.T.waitForDisposal(id, callback);
+          const result = pending.then(value => value, error => error.name);
+          let timer;
+          const timeout = new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error("RPC disposal probe timed out")), 10_000);
+          });
+          try {
+            await Promise.race([started.promise, timeout]);
+            pending[Symbol.dispose]();
+            const canceled = ${enabled} ? await Promise.race([result, timeout]) : null;
+            await Promise.race([env.T.releaseDisposal(id), timeout]);
+            return Response.json({ result: canceled ?? await Promise.race([result, timeout]) });
+          } finally { clearTimeout(timer); }
+        } };
+      `,
+      compatibilityDate: "2026-04-24",
+      compatibilityFlags: enabled ? ["rpc_dispose_cancels_call"] : [],
+      bindings: { T: { type: "service", service: "target" } },
+    });
+    assert.deepEqual(await readIntegrationJson(await gatewayFetch(ns, `/${name}/`), 200), {
+      result: enabled ? "AbortError" : "completed",
+    });
+  }
 });
 
 test("named entrypoint: binding threads through to the picked class", async () => {

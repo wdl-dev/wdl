@@ -21,9 +21,7 @@ let restoreFetch = () => {};
 
 beforeEach(() => {
   resetD1OwnerClientHarness();
-  restoreFetch = installMockFetch(makeRecordingFetch(D1_OWNER_CLIENT_TEST_STATE.fetches, {
-    response: new Response(null, { status: 302 }),
-  }));
+  restoreFetch = installMockFetch(makeRecordingFetch(D1_OWNER_CLIENT_TEST_STATE.fetches));
 });
 
 afterEach(() => {
@@ -62,13 +60,14 @@ function env() {
   return { WDL_INTERNAL_AUTH_TOKEN: TEST_INTERNAL_AUTH_TOKEN };
 }
 
-test("D1 owner client classifies non-error forwarded HTTP status as ok", async () => {
+test("D1 owner client classifies successful forwarded HTTP status as ok", async () => {
   const response = await mod.forwardToOwner(query(), env(), owner(), "req-1", 1);
 
-  assert.equal(response.status, 302);
+  assert.equal(response.status, 204);
   assert.equal(D1_OWNER_CLIENT_TEST_STATE.fetches.length, 1);
   const call = D1_OWNER_CLIENT_TEST_STATE.fetches[0];
   assert.equal(call.url, "http://d1-runtime-b:8787/internal/d1/query");
+  assert.equal(call.init.redirect, "manual");
   assert.equal(new Headers(call.init.headers).get("x-request-id"), "req-1");
   assert.equal(new Headers(call.init.headers).get(D1_FORWARD_HEADERS.forwarded), "1");
   assert.equal(new Headers(call.init.headers).get(D1_FORWARD_HEADERS.hopCount), "2");
@@ -86,6 +85,21 @@ test("D1 owner client classifies non-error forwarded HTTP status as ok", async (
     labels: { service: "d1-runtime", outcome: "ok" },
   });
   assert.equal(D1_OWNER_CLIENT_TEST_STATE.logs.at(-1).level, "info");
+});
+
+test("D1 owner client treats redirects as unhealthy probes or unknown query outcomes", async () => {
+  restoreFetch();
+  const { fetches, metrics } = D1_OWNER_CLIENT_TEST_STATE;
+  restoreFetch = installMockFetch(makeRecordingFetch(fetches, {
+    response: Response.json({ owner: owner(), status: "draining" }, {
+      status: 307,
+      headers: { location: "https://other.invalid/query", "content-type": D1_QUERY_RESPONSE_CONTENT_TYPE },
+    }),
+  }));
+  assert.deepEqual(await mod.probeOwner(env(), query(), owner()), { outcome: "probe-unhealthy", status: 307 });
+  await assert.rejects(mod.forwardToOwner(query(), env(), owner()), { status: 503, code: "result-unknown" });
+  assert.deepEqual(fetches.map(({ init }) => init.redirect), ["manual", "manual"]);
+  assert.equal(metrics.at(-1).labels.outcome, "error");
 });
 
 test("D1 owner client rejects invalid endpoints before authenticated forwarding", async () => {

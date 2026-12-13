@@ -3,6 +3,8 @@ using Base = import "config.capnp";
 using AiTest = import "../test-workers/ai-provider/config.capnp";
 
 const config :Workerd.Config = (
+  # Keep native telemetry off even when the process receives OTEL_* variables.
+  tracing = (),
   services = [
     (name = "do-runtime", worker = .Base.doRuntimeWorker),
 

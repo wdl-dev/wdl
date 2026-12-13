@@ -4,8 +4,6 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   freshRepositoryModuleDataUrl,
   importSpecifierReplacements,
-  moduleDataUrl,
-  readRepositoryFile,
   repositoryFileUrl,
 } from "./load-shared-module.js";
 import { compileSharedAuthRoles } from "./load-auth-roles.js";
@@ -37,6 +35,7 @@ export async function compileControlGraph(opts = {}) {
   const cronerUrl = pathToFileURL(moduleRequire.resolve("croner")).href;
   const sharedCronTimeUrl = freshRepositoryModuleDataUrl("shared/cron-time.js", [
     [/from "croner"/g, `from ${JSON.stringify(cronerUrl)}`],
+    [/from "\.\/cron-timezones\.js"/g, `from ${JSON.stringify(repositoryFileUrl("shared/cron-timezones.js"))}`],
   ]);
 
   // Dependency order: lib → (bindings, topology, indexes, routing helpers) → bundle.
@@ -75,19 +74,14 @@ export async function compileControlGraph(opts = {}) {
     [/from "shared-route-projection"/g, `from ${JSON.stringify(SHARED_ROUTE_PROJECTION_URL)}`],
   ]);
 
-  const packageJsonSourceUrl = moduleDataUrl(
-    `export default ${JSON.stringify(readRepositoryFile("package.json"))};`
-  );
   const bundleUrl = freshRepositoryModuleDataUrl("control/bundle.js", [
     ...importSpecifierReplacements({
       "shared-ns-pattern": SHARED_NS_URL,
       "base64.js": SHARED_BASE64_URL,
       "shared-workerd-compat-flags": SHARED_WORKERD_COMPAT_FLAGS_URL,
-      "control-lib": libUrl,
       "control-workflow-definitions": workflowDefinitionsUrl,
     }),
     [/from "control-bindings"/g, `from ${JSON.stringify(bindingsUrl)}`],
-    [/from "wdl-package-json-source"/g, `from ${JSON.stringify(packageJsonSourceUrl)}`],
   ]);
 
   return {

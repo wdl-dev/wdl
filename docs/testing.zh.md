@@ -13,6 +13,7 @@
 | Unit tests | `npm run test:unit` | helper、protocol contract、style contract 和本地 harness 的纯 Node 测试。不需要 Docker stack。 |
 | Integration tests | `npm run test:integration` | 基于 Docker Compose 的端到端测试，使用已编译 workerd config 和预构建本地镜像。 |
 | CLI integration subset | `npm run test:integration:cli` | 带 `// @wdl-cli-integration` 标记的测试子集，使用同一个 pool runner 和错开的端口段。 |
+| 原生 D1 对照 | `npm run test:d1:native` | 可选测试，对比 workerd 内置 D1 的 HTTP 和 RPC 实现。 |
 | Full local gate | `npm run test:all` | 快速检查加 integration tests。 |
 
 `npm run test` 是快速 pre-push gate：lint、两层 workerd typecheck、Node-only typecheck 和 unit tests。它不跑 Docker integration tests。
@@ -108,15 +109,21 @@ R2 integration 还会在 workerd 容器内运行 `test-workers/r2-lifetime/confi
 
 取消探针让 upstream GET 保持 idle，通过 tenant R2 facade 取消并检查 backend cancellation count；tee 只有在两个分支都取消后才释放 source。Service-binding integration 覆盖 idle readable 参数和返回值，以及 native writable 的 abort 和正常 close；KV integration 验证超限 stream PUT 会取消 source，且不会存入 value。
 
+Worker-module integration 会核对 Control 的最大兼容日期与容器内 workerd 二进制的上限。仅供本地测试的 `maximum-date.capnp` 故意指定一个遥远的未来日期。拒绝信息必须包含与锁定值一致的二进制上限，仅报告日期晚于今天不能通过测试。
+
 Worker-module integration 还会在容器内的独立 workerd 进程中运行 `test-workers/workerd-compat/config.capnp`，验证 console formatting exception，以及不强制 GC 时持续分配短命 native wrapper 的回收行为。它还会在不启用实验性流实现的情况下，验证跨已完成 request context 的 byte-stream 终态重入；响应 body 开始被拉取后 abort 必须拒绝该读取，但后续请求仍应正常。这个仅供本地测试的 fixture 保护进程存活，不向生产 runtime 增加测试 hook，也不进入生产镜像。
 
 该 fixture 还验证循环 module loading、link 失败后的恢复、JavaScript 重入期间的 stdio buffer ownership、Node BlockList 地址匹配和原生整数转换边界。这些 case 都在独立测试进程运行，原生崩溃会使门禁失败，而不会终止共享的集成 runtime。
 
-同一 fixture 验证 orphaned cross-request Promise 会在有界调用内拒绝，以及过长的 native exception metadata 在到达 WDL tail worker 前已经满足 UTF-8 和字节上限。部署的 Node probe 覆盖首次 request 的 stdio 初始化与复用、导入公钥的 DH、延迟设置 GCM tag，以及保留不可导出属性的 KeyObject-to-CryptoKey 转换和相应拒绝路径。
+同一 fixture 验证 orphaned cross-request Promise 会在有界调用内拒绝，以及过长的 native exception metadata 在到达 WDL tail worker 前已经满足 UTF-8 和字节上限。部署的 Node probe 覆盖首次 request 的 stdio 初始化与复用、导入公钥的 DH、延迟设置 GCM tag，以及保留不可导出属性的 KeyObject-to-CryptoKey 转换和相应拒绝路径。还会检查 FileHandle 读写与临时目录释放、文件 URL 原始字节、diagnostics channel 名称和 Web stream 字节读取。
+
+Web probe 覆盖 Blob 转换和换行处理、Brotli、event capture、MessageChannel/EventSource 投递、可迭代的 structured-clone transfer 列表、user-timing detail、`pedantic_wpt` 下的 JWK 曲线校验和按日期启用的 native API。原生 HTTP probe 对比 legacy 与 opt-in 的 WebSocket URL 和 redirect 拒绝语义。两组 flag 都会验证 Redis 代理客户端遇到 307 时不会向第二个地址发送请求。Service/DO 测试覆盖 critical-section callback 重复调用、caller-side RPC dispose 和 SQL cursor 释放；Gateway 验证 Blob frame 转发。
+
+Request RPC 往返覆盖 user、system 和 DO 转发宿主；dispose 测试使用显式 release gate 保持目标未完成，不依赖时序窗口。
 
 HTTP-to-RPC pipe probe 通过 TCP 读取运行中 user-runtime 的 `/_healthz`，检查完整传输与单次 close，包括 `preventClose` 路径。Integration runner 同时检查捕获的 native diagnostics：重复 stream `end()` 可能只记录内部错误，即使断言与进程退出状态都成功。
 
-独立的 `gc` service 验证三类 native cycle 的回收：AsyncLocalStorage store 与 Response、背压状态下 TransformStream 的排队 chunk 与 stream，以及 ReadableStream.values iterator 与 reader。每个 case 创建 40 个小对象环，最多进行 12 轮强制 GC，每轮之间通过 scheduler 让出一个执行轮次，并断言所有注册对象均已完成 finalization。只有这个本地测试 config 启用 V8 的 `--expose-gc`：hook 对整个进程可见，但只有 `gc.js` 调用它。lifecycle 和 stream-reentry 测试不强制 GC，以保留依赖分配压力触发回收的验证。fixture 和 GC hook 均不进入生产 config 或镜像。
+独立的 `gc` service 验证三类 native cycle 的回收：AsyncLocalStorage store 与 Response、背压状态下 TransformStream 的排队 chunk 与 stream，以及 ReadableStream.values iterator 与 reader。每个回收测试创建 40 个小对象环，最多进行 12 轮强制 GC，每轮之间通过 scheduler 让出一个执行轮次，并断言所有注册对象均已完成 finalization。另一个用例让进程内对端在断连前强制 GC，确认仅等待 `Socket.closed` 的调用方仍能恢复。只有这个本地测试 config 启用 V8 的 `--expose-gc`：hook 对整个进程可见，但只有 `gc.js` 调用它。lifecycle 和 stream-reentry 测试不强制 GC，以保留依赖分配压力触发回收的验证。fixture 和 GC hook 均不进入生产 config 或镜像。
 
 无需 Docker，仅运行 native GC gate：
 
@@ -141,6 +148,12 @@ npm install -g @wdl-dev/cli@1.9.4
 验证未发布 CLI 变更时，优先 link 或包装 checkout，让 `wdl` 出现在 `PATH` 上。`WDL_CLI_BIN` 只保留给少数需要绕过 `PATH` 解析的聚焦 run。
 
 如果选中的 CLI binary 不存在，integration runner 会在 preflight 阶段带 `WDL_CLI_BIN` 提示失败，而不是跳过 CLI 覆盖。
+
+### 原生 D1 对照
+
+复核 workerd 升级时运行 `npm run test:d1:native`。该命令显式选择 `tests/integration/manual/d1-native.test.js`，不进入默认集成套件。同一份兼容性 Worker 分别在 WDL 及 workerd 内置 D1 的 HTTP、RPC 两条路径运行。每个用例使用新的 WDL 数据库和一次性测试容器，两个原生协议各用独立的数据库 ID。仅原生对照进程为内置 D1 模块和 RPC binding flag 启用 `--experimental`。
+
+对照结果包括 raw 行列、BLOB 字节、SQL 默认值和批处理回滚，BLOB 容器类型另行报告。独立验证 `SELECT; DROP TABLE` 和 `INSERT RETURNING; INSERT`。两组用例在 WDL 以及按换行分隔语句的原生 D1 上都必须成功。仅原生单行调用对应的 `SQLITE_LOCKED` 和 `SQLITE_BUSY` 分别作为诊断信息，上游修复后也应通过。WDL 仍必须在写入失败时回滚。WDL 特有的限制和错误结构由常规 D1 集成套件验证。
 
 ## 支持的 Flags
 

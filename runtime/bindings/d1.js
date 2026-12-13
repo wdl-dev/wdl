@@ -29,7 +29,7 @@ import { serviceNameFromEnv } from "runtime-bindings-proxy";
 import { withInternalAuth } from "shared-internal-auth";
 import { errorMessage } from "shared-errors";
 import { logStructured } from "shared-observability";
-import { contentTypeEssence } from "shared-respond";
+import { contentTypeEssence, discardRedirectResponse } from "shared-respond";
 
 const OWNER_HINT_STALE_CODES = new Set(D1_OWNERSHIP_CODES);
 const OWNER_ENDPOINT_UNAVAILABLE_STATUSES = new Set([502, 503, 504]);
@@ -220,6 +220,8 @@ function recordInvalidD1Response(db, response, requestId, err) {
  * @returns {Promise<D1Payload>}
  */
 async function parseD1Payload(response) {
+  // Even a well-formed ownership error on a redirect must not authorize replay.
+  if (discardRedirectResponse(response)) throw invalidD1ResponseError(response, "unexpected-redirect");
   const contentType = response.headers.get("content-type") || "";
   if (!d1PayloadContentType(contentType)) {
     throw invalidD1ResponseError(response, "unsupported-content-type");
@@ -293,6 +295,7 @@ function requestBody(db, mode, statements) {
 async function fetchViaRouter(db, headers, signal, body) {
   return await db.env.D1_BACKEND.fetch("http://d1-runtime/internal/d1/query", {
     method: "POST",
+    redirect: "manual",
     headers: withInternalAuth(headers, db.env),
     signal,
     body,
@@ -320,6 +323,7 @@ async function fetchViaOwner(db, headers, signal, body) {
   try {
     return await fetch(`http://${ownerHint.endpoint}/internal/d1/query`, {
       method: "POST",
+      redirect: "manual",
       headers: withInternalAuth(headers, db.env),
       signal,
       body,

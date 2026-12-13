@@ -2,6 +2,8 @@ using Workerd = import "/workerd/workerd.capnp";
 using Base = import "config.capnp";
 
 const config :Workerd.Config = (
+  # Keep native telemetry off even when the process receives OTEL_* variables.
+  tracing = (),
   services = [
     (name = "gateway", worker = .Base.gatewayWorker),
 
