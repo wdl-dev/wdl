@@ -138,7 +138,7 @@ services:
   # Dev S3 emulator. Pre-create buckets at boot so control's first deploy
   # doesn't race a cold mock.
   s3mock:
-    image: adobe/s3mock:5.1.0
+    image: adobe/s3mock:5.2.3
     ports:
       # 9090 is sometimes reserved by Docker Desktop on WSL; 9500 has
       # also been observed held by host-side Windows processes — bumped
@@ -219,7 +219,7 @@ services:
       DO_TASK_ENDPOINT: do-runtime-c:8788
 
   envoy:
-    image: envoyproxy/envoy:v1.38.3
+    image: envoyproxy/envoy:v1.40.2
     volumes:
       - ./envoy/envoy.yaml:/etc/envoy/envoy.yaml:ro
     command: ["envoy", "-c", "/etc/envoy/envoy.yaml", "--log-level", "warning"]

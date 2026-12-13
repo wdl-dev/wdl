@@ -239,7 +239,7 @@ export async function createDatabase({ request, env, ns, requestId }) {
     if (createFailure.reason === "id-collision") {
       return jsonError(503, "d1_database_id_collision", "D1 database id collision, retry later", { namespace: ns, databaseName });
     }
-    return jsonError(409, "d1_database_exists", "D1 database already exists", {
+    return jsonError(409, "d1_database_exists", "D1 database name is in use or reserved by a physical ID", {
       namespace: ns,
       databaseName,
     });

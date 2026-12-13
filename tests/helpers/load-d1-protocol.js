@@ -1,4 +1,5 @@
 import {
+  importSpecifierReplacements,
   repositoryFileUrl,
   repositoryModuleDataUrl,
   sharedModuleDataUrl,
@@ -43,6 +44,21 @@ export function d1TransportDataUrl() {
   return repositoryModuleDataUrl("shared/d1-transport.js", [
     [/from "shared-d1-data-field";/, `from ${JSON.stringify(DATA_FIELD_URL)};`],
   ]);
+}
+
+/** @param {string} libUrl @param {string} sharedUrl @param {string} redisUrl */
+export function controlD1StoreDataUrl(libUrl, sharedUrl, redisUrl) {
+  const modelUrl = repositoryModuleDataUrl("control/d1-model.js", importSpecifierReplacements({
+    "shared-sql-splitter": repositoryFileUrl("shared/sql-splitter.js"),
+    "shared-hex": repositoryFileUrl("shared/hex.js"),
+    "shared-ns-pattern": NS_PATTERN_URL,
+  }));
+  return repositoryModuleDataUrl("control/d1-store.js", importSpecifierReplacements({
+    "control-shared": sharedUrl,
+    "control-lib": libUrl,
+    "shared-redis": redisUrl,
+    "control-d1-model": modelUrl,
+  }));
 }
 
 export function controlD1RuntimeClientDataUrl() {

@@ -1,10 +1,12 @@
 import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  controlSharedHarnessUrl,
   importControlHandler,
   installControlHandlerState,
 } from "../helpers/control-handler-harness.js";
 import { compileControlGraph } from "../helpers/load-control-lib.js";
+import { controlD1StoreDataUrl } from "../helpers/load-d1-protocol.js";
 import {
   importSpecifierReplacements,
   moduleDataUrl,
@@ -235,16 +237,11 @@ export function generateAssetsToken() { return "token"; }
 export function assetsPrefixFor() { return "assets/demo/"; }
 `);
 
-const d1StoreUrl = moduleDataUrl(`
-export async function resolveDatabaseRefFrom(session, ns, databaseRef) {
-  const byId = await session.hGetAll("d1:database:" + ns + ":" + databaseRef);
-  if (byId && Object.keys(byId).length) return byId;
-  const physicalId = await session.get("d1:database-name:" + ns + ":" + databaseRef);
-  if (!physicalId) return null;
-  const raw = await session.hGetAll("d1:database:" + ns + ":" + physicalId);
-  return raw && Object.keys(raw).length ? raw : null;
-}
-`);
+const d1StoreUrl = controlD1StoreDataUrl(
+  controlLibUrl,
+  controlSharedHarnessUrl("__controlDeployTestState", controlSharedExtraSource),
+  sharedRedisUrl
+);
 
 const secretEnvelopeUrl = moduleDataUrl(`
 export class SecretEnvelopeError extends Error {
@@ -493,8 +490,8 @@ test("commitWithWatch re-resolves a D1 alias after a watched recreate race", asy
     ["d1:database-name:tenant-a:main", "d1_old"],
   ]);
   /** @type {any} */ (globalThis).__controlDeployTestState.hashes = new Map([
-    ["d1:database:tenant-a:d1_old", { databaseId: "d1_old", databaseName: "main" }],
-    ["d1:database:tenant-a:d1_new", { databaseId: "d1_new", databaseName: "main" }],
+    ["d1:database:tenant-a:d1_old", { databaseId: "d1_old", databaseName: "main", state: "ready" }],
+    ["d1:database:tenant-a:d1_new", { databaseId: "d1_new", databaseName: "main", state: "ready" }],
   ]);
   /** @type {any} */ (globalThis).__controlDeployTestState.stagedMeta = null;
   /** @type {any} */ (globalThis).__controlDeployTestState.watchedKeys = [];
@@ -530,6 +527,7 @@ test("commitWithWatch re-resolves a D1 alias after a watched recreate race", asy
   assert.equal(/** @type {any} */ (globalThis).__controlDeployTestState.stagedMeta.bindings.DB.databaseId, "d1_new");
   assert.equal(/** @type {any} */ (globalThis).__controlDeployTestState.stagedMeta.bindings.DB.databaseName, "main");
   assert.ok(/** @type {any} */ (globalThis).__controlDeployTestState.watchedKeys.includes("d1:database-name:tenant-a:main"));
+  assert.ok(/** @type {any} */ (globalThis).__controlDeployTestState.watchedKeys.includes("d1:database-tombstone:tenant-a:main"));
   assert.ok(/** @type {any} */ (globalThis).__controlDeployTestState.watchedKeys.includes("d1:database:tenant-a:d1_old"));
   assert.ok(/** @type {any} */ (globalThis).__controlDeployTestState.watchedKeys.includes("d1:database:tenant-a:d1_new"));
 });
@@ -595,6 +593,7 @@ test("commitWithWatch validates env budget against materialized D1 metadata", as
     ["d1:database:tenant-a:d1_0123456789abcdef0123456789abcdef", {
       databaseId: "d1_0123456789abcdef0123456789abcdef",
       databaseName: "main",
+      state: "ready",
     }],
   ]);
   /** @type {any} */ (globalThis).__controlDeployTestState.envBudgetCalls = [];

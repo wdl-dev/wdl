@@ -13,6 +13,7 @@ import { PLATFORM_TIER_RESERVED_NS } from "shared-auth-roles";
 import {
   d1DatabaseKey,
   d1DatabaseNameKey,
+  d1DatabaseTombstoneKey,
   extractD1Refs,
   extractOutgoingRefs,
   parseBundleMeta,
@@ -1114,6 +1115,7 @@ async function watchCommitKeys(iso, { ns, name, prepared, outgoingRefs, d1Refs }
   for (const ref of d1Refs) {
     watchKeys.push(d1DatabaseKey(ns, ref.databaseId));
     watchKeys.push(d1DatabaseNameKey(ns, ref.databaseId));
+    watchKeys.push(d1DatabaseTombstoneKey(ns, ref.databaseId));
   }
   for (const ref of outgoingRefs) {
     watchKeys.push(routesKey(ref.targetNs));

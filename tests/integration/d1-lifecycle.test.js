@@ -14,6 +14,7 @@ import {
   responseJson,
 } from "./helpers/index.js";
 import { d1RuntimeQuery } from "./helpers/d1-runtime.js";
+import { redisDel, redisHSet, redisSet } from "./helpers/redis.js";
 
 setupIntegrationSuite();
 
@@ -127,6 +128,72 @@ test("D1 lifecycle: recreate with the same name gets fresh physical storage", as
   });
   assertStatus(tables, 200, "tables");
   assert.deepEqual(tables.json.result.results, []);
+});
+
+test("D1 lifecycle: live and deleted physical IDs cannot become database names", async () => {
+  const ns = uniqueNs("d1reserved");
+  const base = `/ns/${ns}/d1/databases`;
+  const original = await adminPost(base, { databaseName: "main" });
+  assertStatus(original, 201, "create original");
+  const databaseName = original.json.databaseId;
+  const live = await adminPost(base, { databaseName });
+  assertStatus(live, 409, "name matches live ID");
+  assert.equal(live.json.error, "d1_database_exists");
+
+  const deleted = await adminFetch(`${base}/main`, { method: "DELETE" });
+  assert.equal(deleted.status, 200, await deleted.text());
+  const retired = await adminPost(base, { databaseName });
+  assertStatus(retired, 409, "name matches deleted ID");
+  assert.equal(retired.json.error, "d1_database_exists");
+});
+
+test("D1 migrations: a deleted preflight ID never falls through to a legacy alias", async () => {
+  const ns = uniqueNs("d1shadow");
+  const base = `/ns/${ns}/d1/databases`;
+  const original = await adminPost(base, { databaseName: "main" });
+  const other = await adminPost(base, { databaseName: "other" });
+  assertStatus(original, 201, "create original");
+  assertStatus(other, 201, "create other");
+  const id = original.json.databaseId;
+  const otherId = other.json.databaseId;
+
+  // Restore a pre-upgrade collision: the second database's name is the first ID.
+  redisDel(`d1:database-name:${ns}:other`);
+  redisHSet(`d1:database:${ns}:${otherId}`, { databaseName: id });
+  redisSet(`d1:database-name:${ns}:${id}`, otherId);
+
+  const migration = { id: "001.sql", sql: "create table visits (id integer primary key)" };
+  const status = await adminPost(`${base}/main/migrations/status`, {
+    migrations: [{ id: migration.id, checksum: sha256(migration.sql) }],
+  });
+  assertStatus(status, 200, "preflight");
+  assert.equal(status.json.databaseId, id);
+  assert.equal(status.json.pending, 1);
+  const deleted = await adminFetch(`${base}/${id}`, { method: "DELETE" });
+  assert.equal(deleted.status, 200, await deleted.text());
+
+  const apply = await adminPost(`${base}/${status.json.databaseId}/migrations/apply`, {
+    migrations: [migration],
+  });
+  assertStatus(apply, 404, "apply to deleted ID");
+  assert.equal(apply.json.error, "d1_database_not_found");
+  const query = await adminPost(`${base}/${id}/query`, { sql: "select 1" });
+  assertStatus(query, 404, "query deleted ID");
+  const deploy = await adminPost(`/ns/${ns}/worker/app/deploy`, {
+    code: "export default { fetch() { return new Response('ok'); } };",
+    bindings: { DB: { type: "d1", databaseId: id } },
+  });
+  assertStatus(deploy, 404, "bind deleted ID");
+  assert.equal(deploy.json.error, "d1_database_not_found");
+  const again = await adminFetch(`${base}/${id}`, { method: "DELETE" });
+  assert.equal(again.status, 404, await again.text());
+
+  const untouched = await adminPost(`${base}/${otherId}/query`, {
+    sql: `select (select count(*) from sqlite_master where name = 'visits') as tables,
+                 (select count(*) from _wdl_d1_migrations) as migrations`,
+  });
+  assertStatus(untouched, 200, "read other database by its own ID");
+  assert.deepEqual(untouched.json.result.results, [{ tables: 0, migrations: 0 }]);
 });
 
 test("D1 lifecycle: create requires a database name", async () => {

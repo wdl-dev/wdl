@@ -35,7 +35,7 @@ spec:
     spec:
       containers:
         - name: s3mock
-          image: adobe/s3mock:5.1.0
+          image: adobe/s3mock:5.2.3
           imagePullPolicy: IfNotPresent
           env:
             - name: COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS

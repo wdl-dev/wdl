@@ -187,49 +187,7 @@ test("jsonError prevents details from overriding error or message", async () => 
   });
 });
 
-test("runOptimistic retries WatchError and succeeds on a later attempt", async () => {
-  let sessions = 0;
-  const redis = {
-    async session(/** @type {(session: { id: number }) => Promise<string>} */ fn) {
-      sessions += 1;
-      const result = await fn({ id: sessions });
-      if (sessions === 1) throw new ControlSharedWatchError("watched key changed");
-      return result;
-    },
-  };
-
-  const result = await runOptimistic(redis, {
-    attempts: 3,
-    onWatchError: () => {},
-    onExhausted: () => "exhausted",
-  }, async (/** @type {{ id: number }} */ session) => `session-${session.id}`);
-
-  assert.equal(result, "session-2");
-});
-
-test("runOptimistic reports watch retry attempts via onWatchError", async () => {
-  /** @type {number[]} */
-  const watchAttempts = [];
-  let sessions = 0;
-  const redis = {
-    async session(/** @type {(session: { id: number }) => Promise<string>} */ fn) {
-      sessions += 1;
-      const result = await fn({ id: sessions });
-      if (sessions === 1) throw new ControlSharedWatchError("watched key changed");
-      return result;
-    },
-  };
-
-  await runOptimistic(redis, {
-    attempts: 3,
-    onWatchError: (/** @type {unknown} */ _err, /** @type {number} */ attempt) => watchAttempts.push(attempt),
-    onExhausted: () => "exhausted",
-  }, async (/** @type {{ id: number }} */ session) => `session-${session.id}`);
-
-  assert.deepEqual(watchAttempts, [0]);
-});
-
-test("runOptimistic passes callback attempt number on success", async () => {
+test("runOptimistic retries WatchError with a fresh session and the next attempt number", async () => {
   /** @type {number[]} */
   const callbackAttempts = [];
   let sessions = 0;
@@ -242,15 +200,15 @@ test("runOptimistic passes callback attempt number on success", async () => {
     },
   };
 
-  await runOptimistic(redis, {
+  const result = await runOptimistic(redis, {
     attempts: 3,
-    onWatchError: () => {},
     onExhausted: () => "exhausted",
   }, async (/** @type {{ id: number }} */ session, /** @type {number} */ attempt) => {
     callbackAttempts.push(attempt);
     return `session-${session.id}`;
   });
 
+  assert.equal(result, "session-2");
   assert.deepEqual(callbackAttempts, [0, 1]);
 });
 
@@ -277,7 +235,7 @@ test("runOptimistic passes callback attempt=0 when successful on first try", asy
   assert.deepEqual(callbackAttempts, [0]);
 });
 
-test("runOptimistic handles missing onWatchError callback", async () => {
+test("runOptimistic counts a WatchError raised before the session callback", async () => {
   /** @type {number[]} */
   const callbackAttempts = [];
   let sessions = 0;
@@ -302,127 +260,34 @@ test("runOptimistic handles missing onWatchError callback", async () => {
 });
 
 test("runOptimistic calls onExhausted after WatchError retries are exhausted", async () => {
-  /** @type {number[]} */
-  const watchAttempts = [];
+  let sessions = 0;
   let exhaustedCalls = 0;
   const redis = {
     async session(/** @type {(session: {}) => Promise<unknown>} */ _fn) {
+      sessions += 1;
       throw new ControlSharedWatchError("watched key changed");
     },
   };
 
   const result = await runOptimistic(redis, {
     attempts: 2,
-    onWatchError: (/** @type {unknown} */ _err, /** @type {number} */ attempt) => watchAttempts.push(attempt),
     onExhausted: () => {
       exhaustedCalls += 1;
       return "exhausted";
     },
   }, async () => "ok");
 
-  assert.deepEqual(watchAttempts, [0, 1]);
+  assert.equal(sessions, 2);
   assert.equal(exhaustedCalls, 1);
   assert.equal(result, "exhausted");
 });
 
-test("runOptimistic lets results request retry before exhausted fallback", async () => {
-  /** @type {number[]} */
-  const attempts = [];
-  /** @type {number[]} */
-  const retryChecks = [];
-  const redis = {
-    async session(/** @type {(session: {}) => Promise<{ retry: boolean, attempt: number }>} */ fn) {
-      return await fn({});
-    },
-  };
-
-  const result = await runOptimistic(redis, {
-    attempts: 2,
-    onExhausted: () => ({ retry: false, attempt: -1 }),
-    shouldRetryResult: (/** @type {{ retry: boolean }} */ out, /** @type {number} */ attempt) => {
-      retryChecks.push(attempt);
-      return out.retry;
-    },
-  }, async (/** @type {unknown} */ _session, /** @type {number} */ attempt) => {
-    attempts.push(attempt);
-    return { retry: true, attempt };
-  });
-
-  assert.deepEqual(attempts, [0, 1]);
-  assert.deepEqual(retryChecks, [0, 1]);
-  assert.deepEqual(result, { retry: false, attempt: -1 });
-});
-
-test("runOptimistic returns a result when shouldRetryResult does not request retry", async () => {
-  /** @type {number[]} */
-  const attempts = [];
-  /** @type {number[]} */
-  const retryChecks = [];
-  let exhausted = false;
-  const redis = {
-    async session(/** @type {(session: {}) => Promise<{ retry: boolean, attempt: number }>} */ fn) {
-      return await fn({});
-    },
-  };
-
-  const result = await runOptimistic(redis, {
-    attempts: 3,
-    onExhausted: () => {
-      exhausted = true;
-      return { retry: false, attempt: -1 };
-    },
-    shouldRetryResult: (/** @type {{ retry: boolean }} */ out, /** @type {number} */ attempt) => {
-      retryChecks.push(attempt);
-      return out.retry;
-    },
-  }, async (/** @type {unknown} */ _session, /** @type {number} */ attempt) => {
-    attempts.push(attempt);
-    return { retry: false, attempt };
-  });
-
-  assert.deepEqual(attempts, [0]);
-  assert.deepEqual(retryChecks, [0]);
-  assert.equal(exhausted, false);
-  assert.deepEqual(result, { retry: false, attempt: 0 });
-});
-
-test("runOptimistic stops retrying when shouldRetryResult eventually returns false", async () => {
-  /** @type {number[]} */
-  const attempts = [];
-  /** @type {number[]} */
-  const retryChecks = [];
-  let exhausted = false;
-  const redis = {
-    async session(/** @type {(session: {}) => Promise<{ retry: boolean, attempt: number }>} */ fn) {
-      return await fn({});
-    },
-  };
-
-  const result = await runOptimistic(redis, {
-    attempts: 4,
-    onExhausted: () => {
-      exhausted = true;
-      return { retry: false, attempt: -1 };
-    },
-    shouldRetryResult: (/** @type {{ retry: boolean }} */ out, /** @type {number} */ attempt) => {
-      retryChecks.push(attempt);
-      return out.retry;
-    },
-  }, async (/** @type {unknown} */ _session, /** @type {number} */ attempt) => {
-    attempts.push(attempt);
-    return { retry: attempt < 1, attempt };
-  });
-
-  assert.deepEqual(attempts, [0, 1]);
-  assert.deepEqual(retryChecks, [0, 1]);
-  assert.equal(exhausted, false);
-  assert.deepEqual(result, { retry: false, attempt: 1 });
-});
-
-test("runOptimistic rethrows non-WatchError failures", async () => {
+test("runOptimistic rethrows non-WatchError failures without retrying", async () => {
   const failure = new Error("not a watch conflict");
+  let sessions = 0;
   const redis = {
     async session() {
+      sessions += 1;
       throw failure;
     },
   };
@@ -434,6 +299,7 @@ test("runOptimistic rethrows non-WatchError failures", async () => {
     }, async () => "unreachable"),
     failure
   );
+  assert.equal(sessions, 1);
 });
 
 test("rebuildDeclaredHostIndexes rebuilds global host declaration gate from namespace sets", async () => {

@@ -25,11 +25,7 @@ const PROVISIONAL_TTL_MS = 90 * 1000;
 
 /**
  * @typedef {import("control-d1-model").D1DatabaseRecord} D1DatabaseRecord
- * @typedef {{ hash: Record<string, string | null | undefined>, value: string | Uint8Array | null | undefined }} D1RefSnapshot
- * @typedef {{
- *   hGetAll(key: string): Promise<Record<string, string | null | undefined>>,
- *   hGetAllAndGet(hashKey: string, stringKey: string): Promise<D1RefSnapshot>,
- * }} D1RefReader
+ * @typedef {Pick<import("shared-redis").RedisSession, "hGetAllAndGet" | "hGetAllMany">} D1RefReader
  * @typedef {{ ok: true, databaseId: string } | { ok: false, reason: string } | { ok: false, error: string }} CommitDatabaseResult
  * @typedef {{ ok: true } | { ok: false, reason: string }} ReadyDatabaseResult
  * @typedef {{ rolledBack: true } | { rolledBack: false, reason?: string }} RollbackDatabaseResult
@@ -93,7 +89,13 @@ export async function resolveDatabaseRefFrom(reader, ns, databaseRef) {
   if (byId) return isReadyDatabase(byId) ? byId : null;
   const databaseId = decodeBulk(snapshot.value);
   if (!databaseId) return null;
-  const byName = decodeDatabaseHash(await reader.hGetAll(d1DatabaseKey(ns, databaseId)));
+  // A deleted physical ID must never resolve to a pre-existing alias of another DB.
+  const [target, tombstone] = await reader.hGetAllMany([
+    d1DatabaseKey(ns, databaseId),
+    d1DatabaseTombstoneKey(ns, databaseRef),
+  ]);
+  if (Object.keys(tombstone).length) return null;
+  const byName = decodeDatabaseHash(target);
   return isReadyDatabase(byName) ? byName : null;
 }
 
@@ -159,29 +161,29 @@ export async function commitDatabaseMetadata(ns, databaseName, databaseId, now) 
   } catch (err) {
     return { ok: false, error: errorMessage(err) };
   }
-  let lastReason = "contention";
+  if (databaseName === databaseId) return { ok: false, reason: "id-collision" };
+
+  // Both kinds of reference share the same lookup space. Reserve them together.
+  const key = d1DatabaseKey(ns, databaseId);
+  const nameKey = d1DatabaseNameKey(ns, databaseName);
+  const keys = [
+    nameKey,
+    d1DatabaseKey(ns, databaseName),
+    d1DatabaseTombstoneKey(ns, databaseName),
+    key,
+    d1DatabaseNameKey(ns, databaseId),
+    d1DatabaseTombstoneKey(ns, databaseId),
+  ];
   return await runOptimistic(redis, {
     attempts: 5,
-    onExhausted: () => ({ ok: false, reason: lastReason }),
-    onWatchError: () => {
-      lastReason = "contention";
-    },
-    shouldRetryResult: (created) => {
-      if (created.ok || ("reason" in created && created.reason === "name-exists")) return false;
-      lastReason = "reason" in created ? created.reason : "invalid";
-      return true;
-    },
+    onExhausted: () => ({ ok: false, reason: "contention" }),
   }, async (session) => {
-    const key = d1DatabaseKey(ns, databaseId);
-    const nameKey = d1DatabaseNameKey(ns, databaseName);
-    const [nameExists, idExists] = await session.watchAndExistsMany(
-      [key, nameKey],
-      [nameKey, key]
-    );
-    if (nameExists) {
+    const [nameExists, nameIsId, nameWasId, idExists, idIsName, idWasDeleted] =
+      await session.watchAndExistsMany(keys, keys);
+    if (nameExists || nameIsId || nameWasId) {
       return { ok: false, reason: "name-exists" };
     }
-    if (idExists) {
+    if (idExists || idIsName || idWasDeleted) {
       return { ok: false, reason: "id-collision" };
     }
     await session.multi()
