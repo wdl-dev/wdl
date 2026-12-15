@@ -65,7 +65,9 @@ except for co-located sidecars:
   workerd configs compiled into `dist/workerd-configs`. HTTP routes explicitly disable
   Envoy's total response timeout (`timeout: 0s`), matching ECS Service Connect's
   per-request setting. Connection and stream-idle timeouts remain enabled; application
-  deadlines and SSE watchdogs still own operation/session bounds.
+  deadlines and SSE watchdogs still own operation/session bounds. The user and
+  system runtime loader clusters use a 1-second DNS refresh interval so Envoy can
+  discover replacement container addresses during Gateway WebSocket reconnects.
 - ECS Service Connect covers runtime, D1, DO, and workflows service targets.
 - Service Connect targets that carry WebSockets must keep HTTP semantics that preserve
   HTTP/1.1 Upgrade. Do not silently downgrade gateway/runtime/DO traffic to a plain L4

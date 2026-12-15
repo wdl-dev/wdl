@@ -491,6 +491,39 @@ test("cross-ns + ACL allow: target lists caller ns → deploy + call succeed", a
   assert.equal(body.sum, 42);
 });
 
+test("cross-ns default export grants fetch but not scheduled or queue dispatch", async () => {
+  const targetNs = uniqueNs("sbt");
+  const callerNs = uniqueNs("sbc");
+  await deployAndPromote(targetNs, "target", {
+    code: `
+      let deliveries = 0;
+      export default {
+        scheduled() { deliveries++; },
+        queue() { deliveries++; },
+        fetch() { return Response.json({ deliveries }); },
+      };
+    `,
+    exports: DEFAULT_EXPORTS([callerNs]),
+  });
+  await deployAndPromote(callerNs, "caller", {
+    code: workerFetchCallerSource(`
+      const errors = {};
+      for (const method of ["scheduled", "queue"]) {
+        try { await env.T[method](); }
+        catch (err) { errors[method] = err.message; }
+      }
+      const response = await env.T.fetch(req);
+      return Response.json({ errors, target: await response.json() });
+    `),
+    bindings: { T: { type: "service", service: "target", ns: targetNs } },
+  });
+  const res = await gatewayFetch(callerNs, "/caller/");
+  const body = await readIntegrationJson(res, 200, "service binding lifecycle methods");
+  assert.match(body.errors.scheduled, /reserved for internal dispatch/);
+  assert.match(body.errors.queue, /reserved for internal dispatch/);
+  assert.equal(body.target.deliveries, 0);
+});
+
 test("service binding callerNs is runtime-signed: caller cannot forge via ctx.props tampering", async () => {
   const targetNs = uniqueNs("sbt");
   const callerNs = uniqueNs("sbc");

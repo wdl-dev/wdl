@@ -91,6 +91,19 @@ function makeServiceBinding() {
   });
 }
 
+test("ServiceBinding reserves lifecycle methods before loading a named entrypoint", async () => {
+  resetLoaderCallbackOptions();
+  const binding = makeServiceBinding();
+
+  for (const method of ["scheduled", "queue"]) {
+    await assert.rejects(binding[method](), {
+      name: "TypeError",
+      message: `Service binding method "${method}" is reserved for internal dispatch`,
+    });
+  }
+  assert.equal(loaderCallbackOptions().length, 0);
+});
+
 test("ServiceBinding RPC cold-load does not mint a service-binding request id", async () => {
   resetLoaderCallbackOptions();
   const binding = makeServiceBinding();

@@ -2684,6 +2684,15 @@ test("local Compose routes private HTTP hops through Envoy", () => {
   }
 });
 
+test("local Envoy refreshes WebSocket runtime addresses during Gateway reconnect", () => {
+  const [document] = yamlDocuments("envoy/envoy.yaml");
+  const clusters = /** @type {Record<string, any>[]} */ (document.toJS().static_resources.clusters);
+  for (const name of ["user_runtime", "system_runtime_loader"]) {
+    const cluster = clusters.find((entry) => entry.name === name);
+    assert.equal(cluster?.cluster_type?.typed_config?.dns_refresh_rate, "1s", `${name} DNS refresh interval`);
+  }
+});
+
 test("local Envoy preserves service-owned response lifetimes", () => {
   const [document] = yamlDocuments("envoy/envoy.yaml");
   const config = /** @type {any} */ (document.toJS());

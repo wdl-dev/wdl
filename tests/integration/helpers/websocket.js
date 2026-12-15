@@ -70,6 +70,13 @@ export function encodeClientCloseFrameWithoutStatus() {
   return encodeClientFrame(0x8, Buffer.alloc(0));
 }
 
+/** @param {Buffer} payload */
+function decodeClosePayload(payload) {
+  const code = payload.length >= 2 ? payload.readUInt16BE(0) : null;
+  const reason = payload.length > 2 ? payload.subarray(2).toString("utf8") : "";
+  return { code, reason };
+}
+
 // TCP doesn't guarantee one `data` event == one WebSocket frame; accumulate
 // chunks until the complete frame is available.
 /**
@@ -103,9 +110,19 @@ function readOneServerFrame(socket, expectedOpcode, frameType, timeoutMs) {
       const opcode = buf[0] & 0x0f;
       const masked = (buf[1] & 0x80) !== 0;
       let len = buf[1] & 0x7f;
-      if (opcode !== expectedOpcode) { cleanup(); reject(new Error(`expected ${frameType} frame, got opcode ${opcode}`)); return; }
       if (masked) { cleanup(); reject(new Error("server frames must be unmasked")); return; }
-      if (frameType === "close" && len >= 126) { cleanup(); reject(new Error("close frame payload exceeds 125 bytes")); return; }
+      if (opcode === 0x8 && len >= 126) { cleanup(); reject(new Error("close frame payload exceeds 125 bytes")); return; }
+      if (opcode !== expectedOpcode) {
+        let detail = "";
+        if (opcode === 0x8) {
+          if (buf.length < 2 + len) return;
+          const { code, reason } = decodeClosePayload(buf.subarray(2, 2 + len));
+          detail = ` (code=${code}, reason=${JSON.stringify(reason)})`;
+        }
+        cleanup();
+        reject(new Error(`expected ${frameType} frame, got opcode ${opcode}${detail}`));
+        return;
+      }
       let offset = 2;
       if (len === 126) {
         if (buf.length < 4) return;
@@ -157,9 +174,7 @@ export async function readJsonServerFrame(socket, { timeoutMs = 5000, label = "W
 /** @param {import("node:net").Socket} socket @param {{ timeoutMs?: number }} [opts] */
 export async function readOneServerCloseFrame(socket, { timeoutMs = 12_000 } = {}) {
   const payload = await readOneServerFrame(socket, 0x8, "close", timeoutMs);
-  const code = payload.length >= 2 ? payload.readUInt16BE(0) : null;
-  const reason = payload.length > 2 ? payload.subarray(2).toString("utf8") : "";
-  return { code, reason };
+  return decodeClosePayload(payload);
 }
 
 /** @param {string} ns @param {string} pathWithQuery */

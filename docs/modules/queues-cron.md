@@ -57,6 +57,9 @@ User-facing queue interfaces:
 - Runtime producer API: `env.<BINDING>.sendBatch(messages, opts?)`
 - Producer limits are 128,000 bytes per message, 100 messages per batch, and 256,000
   bytes total per batch.
+- The private `POST /queue/send` request is capped at 512 KiB including Base64
+  and JSON overhead. The proxy rejects larger bodies with HTTP 413 and decodes
+  at most 100 actions before validating the batch and writing to Redis.
 - The envelope builder checks string lower bounds and binary byte lengths against
   both the message limit and the remaining batch budget before Base64 allocation.
   Obviously oversized strings are rejected before UTF-8 encoding; accepted strings

@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
+import { Socket } from "node:net";
 import { test } from "node:test";
 
 import {
   encodeClientBinaryFrame,
   encodeClientCloseFrame,
   encodeClientTextFrame,
+  readOneServerBinaryFrame,
+  readOneServerCloseFrame,
+  readOneServerTextFrame,
 } from "../integration/helpers/websocket.js";
 
 /** @param {Buffer} frame */
@@ -42,4 +46,28 @@ test("integration WebSocket helper keeps control frames within RFC 6455 bounds",
     () => encodeClientCloseFrame(1000, "x".repeat(124)),
     /control frame payload exceeds 125 bytes/
   );
+});
+
+test("unexpected WebSocket close reports the code and complete reason across TCP chunks", async (t) => {
+  const socket = new Socket();
+  t.after(() => { socket.destroy(); });
+  const reason = Buffer.from("upstream reconnect failed");
+  const result = readOneServerTextFrame(socket);
+  socket.emit("data", Buffer.from([0x88, 2 + reason.length]));
+  socket.emit("data", Buffer.from([0x03, 0xf3]));
+  socket.emit("data", reason);
+  await assert.rejects(result, /expected text frame, got opcode 8.*1011.*upstream reconnect failed/);
+});
+
+test("WebSocket close without status is distinct from a server-supplied close code", async (t) => {
+  const socket = new Socket();
+  t.after(() => { socket.destroy(); });
+  const frame = Buffer.from([0x88, 0]);
+  const unexpected = readOneServerBinaryFrame(socket);
+  socket.emit("data", frame);
+  await assert.rejects(unexpected, /expected binary frame, got opcode 8.*code=null.*reason=""/);
+
+  const expected = readOneServerCloseFrame(socket);
+  socket.emit("data", frame);
+  assert.deepEqual(await expected, { code: null, reason: "" });
 });

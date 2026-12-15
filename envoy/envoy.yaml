@@ -174,9 +174,15 @@ static_resources:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
 
   clusters:
+    # Compose may replace a runtime's IP during Gateway's bounded WebSocket
+    # reconnect loop. Refresh both loader addresses promptly, even after DNS errors.
     - name: user_runtime
       connect_timeout: 1s
-      type: STRICT_DNS
+      cluster_type: &runtime_loader_dns
+        name: envoy.clusters.dns
+        typed_config:
+          "@type": type.googleapis.com/envoy.extensions.clusters.dns.v3.DnsCluster
+          dns_refresh_rate: 1s
       lb_policy: ROUND_ROBIN
       load_assignment:
         cluster_name: user_runtime
@@ -188,7 +194,7 @@ static_resources:
 
     - name: system_runtime_loader
       connect_timeout: 1s
-      type: STRICT_DNS
+      cluster_type: *runtime_loader_dns
       lb_policy: ROUND_ROBIN
       load_assignment:
         cluster_name: system_runtime_loader

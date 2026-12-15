@@ -361,7 +361,10 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .route("/kv/put", put(kv_put))
         .route("/kv/delete", delete(kv_delete))
         .route("/kv/list", get(kv_list))
-        .route("/queue/send", post(queue_send))
+        .route(
+            "/queue/send",
+            post(queue_send).layer(DefaultBodyLimit::max(queue::MAX_QUEUE_REQUEST_BYTES)),
+        )
         .route("/logs/tail/active", get(logs_tail_active))
         .route("/logs/tail/append", post(logs_tail_append))
         .layer(DefaultBodyLimit::max(MAX_KV_VALUE_BYTES))

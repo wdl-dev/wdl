@@ -293,6 +293,10 @@ Same-namespace callers bypass ACLs but still obey strict entrypoint visibility o
 target declares `[[exports]]`. ACL changes are deploy-time, not call-time; existing
 callers remain pinned until redeploy.
 
+Service and platform bindings reserve `scheduled` and `queue` for authenticated
+internal dispatch. The host rejects either RPC method with a `TypeError` before
+loading the target, even for same-namespace callers and named entrypoints.
+
 Platform bindings are WDL-specific service bindings into platform-tier namespaces such
 as `__platform__`. Callers declare `[[platform_bindings]]`; control resolves the
 `SCREAMING_SNAKE_CASE` symbol against active `[[exports]] as = "..."` entries, freezes

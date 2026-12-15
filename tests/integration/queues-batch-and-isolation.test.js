@@ -13,6 +13,7 @@ import {
   withServiceStopped,
 } from "./helpers/index.js";
 import { readRepositoryModuleSource } from "../helpers/load-shared-module.js";
+import { serviceInternalPostLarge } from "./helpers/internal-http.js";
 import { redisXLen } from "./helpers/redis.js";
 import {
   BATCH_SIZE_RECORDER,
@@ -30,6 +31,32 @@ import {
 } from "./helpers/queue-scenarios.js";
 
 setupQueueIntegrationSuite();
+
+test("queue proxy bounds the wire body and action count before appending any messages", async () => {
+  const ns = uniqueNs("qwire");
+  // With no consumer, the orphan sweep could move messages before either XLEN.
+  await withServiceStopped("scheduler", async () => {
+    const stream = queueStreamKey(ns, "limits");
+    const path = `/queue/send?ns=${ns}&id=limits`;
+    const send = (/** @type {string} */ body) => serviceInternalPostLarge("redis-proxy-user", 7070, path, body);
+    // 100 messages fill the 256,000-byte producer budget, each with Base64 padding.
+    const body_b64 = Buffer.alloc(2560).toString("base64");
+    const actions = Array.from({ length: 100 }, () => ({
+      entry: { id: crypto.randomUUID(), body_b64, content_type: "bytes", attempts: "0", first_seen_ms: String(Date.now()) },
+      visibleAt: 0,
+    }));
+    const exact = JSON.stringify(actions).padEnd(512 * 1024);
+    assert.equal(Buffer.byteLength(exact), 512 * 1024);
+    assertStatus(await send(exact + " "), 413, "oversized queue request");
+    const extra = { entry: { ...actions[0].entry, body_b64: "" }, visibleAt: 0 };
+    const overflow = await send(JSON.stringify([...actions, extra]));
+    assertStatus(overflow, 400, "too many queue actions");
+    assert.equal(responseJson(overflow).error, "invalid_request");
+    assert.equal(redisXLen(stream, { db: 1 }), 0);
+    assertStatus(await send(exact), 204, "exact queue request limit");
+    assert.equal(redisXLen(stream, { db: 1 }), 100);
+  });
+});
 
 test("producer byte boundaries reject complete batches before Redis mutation", async () => {
   const ns = uniqueNs("qbytes");

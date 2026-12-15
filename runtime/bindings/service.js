@@ -4,9 +4,7 @@
 // properties hit DataCloneError — workerd has to hand the loaded worker a
 // JSRPC stub instead.
 //
-// The Proxy in the constructor synthesizes a forwarder for any unknown
-// method name so env.X.<anyMethod>(...) reaches the target's named
-// entrypoint. Protected by service-binding RPC integration tests.
+// The Proxy forwards custom RPC methods to the bound entrypoint.
 
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { getLoadedWorkerStub } from "runtime-load";
@@ -145,6 +143,11 @@ function targetStub(self, requestId) {
  * @param {unknown[]} args
  */
 async function forwardRpc(self, method, args) {
+  // service_binding_extra_handlers adds these methods to host loader stubs
+  // for authenticated internal dispatch, not for tenant RPC.
+  if (method === "scheduled" || method === "queue") {
+    throw new TypeError(`Service binding method "${method}" is reserved for internal dispatch`);
+  }
   const { targetEntrypoint } = self.ctx.props;
   const targetId = targetIdOf(self.ctx.props);
   const entry = targetStub(self, null).getEntrypoint(

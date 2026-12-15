@@ -84,6 +84,8 @@ Service RPC 按每个接收方的 compatibility flags 反序列化 `Request`。S
 
 Cross-namespace service binding 要求 target 为被绑定的 entrypoint 声明 `[[exports]]` entry；default export 也要声明 `entrypoint = "default"`。该 entry 的 `allowed_callers` 控制 cross-namespace 访问；`["*"]` 对所有 namespace 开放，空数组则关闭 cross-namespace caller。没有 `[[exports]]` 的 target 只向 same-namespace caller 暴露 default entrypoint。Same-namespace caller 绕过 ACL，但 target 一旦声明 `[[exports]]`，仍受 strict entrypoint visibility 约束。ACL 变化是 deploy-time，不是 call-time；既有 caller 会保持 pin，直到 redeploy。
 
+Service binding 和 platform binding 将 `scheduled`、`queue` 保留给经过鉴权的内部派发。宿主在加载目标之前就会以 `TypeError` 拒绝这两个 RPC 方法，即使调用方与目标位于同一 namespace 或绑定的是具名 entrypoint 也不例外。
+
 Platform binding 是 WDL-specific、指向 platform-tier namespace（例如 `__platform__`）的 service binding。Caller 声明 `[[platform_bindings]]`；control 根据 active `[[exports]] as = "..."` entries 解析 `SCREAMING_SNAKE_CASE` symbol，冻结 target，并只从 caller 转发 target 声明的 `required_caller_secrets`。Raw `[[services]] ns = <platform-tier-ns>` 会被拒绝，gateway 也会在 Redis lookup 前拒绝 platform-tier namespace 的 public traffic。
 
 ## Redis / Storage 合同

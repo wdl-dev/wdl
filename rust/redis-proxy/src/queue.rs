@@ -1,9 +1,12 @@
+use std::fmt;
+
 use axum::body::Bytes;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use redis::Pipeline;
-use serde::{Deserialize, Serialize};
+use serde::de::{self, IgnoredAny, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 use wdl_rust_common::identity::is_valid_runtime_load_ns;
 use wdl_rust_common::queue_keys::{
     QUEUE_DELAYED_INDEX_KEY, QUEUE_DELAYED_WAKE_KEY_FIELD, QUEUE_DELAYED_WAKE_STREAM,
@@ -16,6 +19,8 @@ use crate::{AppError, AppResult, AppState, empty};
 pub(crate) const MAX_QUEUE_MESSAGE_BYTES: usize = 128_000;
 pub(crate) const MAX_QUEUE_BATCH_MESSAGES: usize = 100;
 pub(crate) const MAX_QUEUE_BATCH_BYTES: usize = 256_000;
+// Includes per-message Base64 padding and the JSON envelopes, not just raw bytes.
+pub(crate) const MAX_QUEUE_REQUEST_BYTES: usize = 512 * 1024;
 const QUEUE_DELAYED_WAKE_MAX_LEN: usize = 1000;
 const MAX_SAFE_VISIBLE_AT: f64 = wdl_rust_common::JS_MAX_SAFE_INTEGER as f64;
 
@@ -196,11 +201,6 @@ pub(crate) fn validate_queue_actions(actions: &[QueueAction]) -> AppResult<()> {
             "body must be a non-empty action array",
         ));
     }
-    if actions.len() > MAX_QUEUE_BATCH_MESSAGES {
-        return Err(AppError::bad_request(format!(
-            "queue batch exceeds {MAX_QUEUE_BATCH_MESSAGES} message limit"
-        )));
-    }
     let mut total_bytes = 0_usize;
     for action in actions {
         if let Some(visible_at) = action.visible_at
@@ -235,10 +235,43 @@ pub(crate) fn validate_queue_actions(actions: &[QueueAction]) -> AppResult<()> {
     Ok(())
 }
 
-pub(crate) fn parse_queue_actions_body(body: &[u8]) -> AppResult<Vec<QueueAction>> {
-    serde_json::from_slice(body).map_err(|err| {
-        AppError::bad_request(format!("body must be a valid queue action array: {err}"))
-    })
+struct QueueActionsVisitor;
+
+impl<'de> Visitor<'de> for QueueActionsVisitor {
+    type Value = Vec<QueueAction>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("an array of queue actions")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let mut actions = Vec::new();
+        while actions.len() < MAX_QUEUE_BATCH_MESSAGES {
+            let Some(action) = seq.next_element()? else {
+                return Ok(actions);
+            };
+            actions.push(action);
+        }
+        // Check for overflow without materializing another action or its strings.
+        if seq.next_element::<IgnoredAny>()?.is_some() {
+            return Err(de::Error::custom(format_args!(
+                "queue batch exceeds {MAX_QUEUE_BATCH_MESSAGES} message limit"
+            )));
+        }
+        Ok(actions)
+    }
+}
+
+fn parse_queue_actions_body(body: &[u8]) -> AppResult<Vec<QueueAction>> {
+    let invalid =
+        |err| AppError::bad_request(format!("body must be a valid queue action array: {err}"));
+    let mut deserializer = serde_json::Deserializer::from_slice(body);
+    let actions = deserializer
+        .deserialize_seq(QueueActionsVisitor)
+        .map_err(invalid)?;
+    deserializer.end().map_err(invalid)?;
+    validate_queue_actions(&actions)?;
+    Ok(actions)
 }
 
 pub(crate) async fn queue_send(
@@ -248,7 +281,6 @@ pub(crate) async fn queue_send(
 ) -> AppResult<Response> {
     q.validate_scope()?;
     let actions = parse_queue_actions_body(&body)?;
-    validate_queue_actions(&actions)?;
     let stream_key = queue_stream_key(&q.ns, &q.id);
     let delayed_key = queue_delayed_key(&q.ns, &q.id);
     let pipe = build_queue_send_pipeline(actions, &stream_key, &delayed_key)?;
@@ -334,14 +366,30 @@ mod tests {
     }
 
     #[test]
-    fn queue_limits_reject_empty_and_too_many_messages() {
-        let err = validate_queue_actions(&[]).unwrap_err();
+    fn queue_parser_rejects_empty_batches_and_trailing_input() {
+        let err = parse_queue_actions_body(b"[]").err().unwrap();
         assert_eq!(err.status, StatusCode::BAD_REQUEST);
+        assert!(err.message.contains("non-empty"));
+        let valid = r#"[{"entry":{"id":"msg","body_b64":"","content_type":"text","attempts":"0","first_seen_ms":"1"}}]"#;
+        assert!(parse_queue_actions_body(format!("{valid} \n").as_bytes()).is_ok());
+        assert!(parse_queue_actions_body(format!("{valid} []").as_bytes()).is_err());
+    }
 
-        let actions = (0..=MAX_QUEUE_BATCH_MESSAGES)
-            .map(|_| queue_action(1))
-            .collect::<Vec<_>>();
-        let err = validate_queue_actions(&actions).unwrap_err();
+    #[test]
+    fn queue_parser_bounds_action_count_before_decoding_the_next_entry() {
+        let action = json!({ "entry": queue_action(1).entry });
+        let mut batch = vec![action; MAX_QUEUE_BATCH_MESSAGES];
+        let body = serde_json::to_vec(&batch).unwrap();
+        assert_eq!(
+            parse_queue_actions_body(&body).unwrap().len(),
+            MAX_QUEUE_BATCH_MESSAGES
+        );
+
+        // An extra value of the wrong type should hit the count limit first.
+        batch.push(json!(false));
+        let err = parse_queue_actions_body(&serde_json::to_vec(&batch).unwrap())
+            .err()
+            .unwrap();
         assert_eq!(err.status, StatusCode::BAD_REQUEST);
         assert_eq!(err.code, "invalid_request");
         assert!(err.message.contains("message limit"));
