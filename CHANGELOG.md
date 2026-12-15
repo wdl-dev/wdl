@@ -2,17 +2,18 @@
 
 ## Unreleased
 
-- Updated workerd and Workers types to `1.20261210.1` and `5.20261210.1` with V8 16.0. The maximum compatibility date is `2026-12-24`; Control still rejects future UTC dates. Static dates and the legacy module registry are unchanged. No WDL state migration is required.
-- Adopted upstream RPC, socket, timer and WebSocket lifecycle fixes, Node filesystem and stream updates, iterable `structuredClone()` transfers, Web Brotli and span links. Service RPC forwards `redirect: "error"` Requests when both endpoints enable it by flag or date (`2026-12-22` onward). Durable Object fetches now honor the caller's redirect mode across owner hops.
-- D1 now closes native SQL cursors synchronously, including discarded `exec()` results and result-limit failures. Deleted physical IDs no longer resolve as database names.
-- Redis proxy and D1 clients reject 3xx responses without forwarding internal credentials. Redirected D1 queries return non-retryable `result-unknown`.
-- Bound each Gateway and AI WebSocket destination's pending outgoing payload to 32 MiB, independently of existing frame, session and reconnect-queue limits.
-- Added a 10-second native shutdown delay with 40-second grace for User/System and Kubernetes/Compose Gateway, preserving local Redis sidecars until workerd exits. ECS Gateway relies on ALB deregistration instead. Explicitly disabled environment-driven native OTLP export.
-- Updated Rust to `1.100.1`, refreshed Node/Rust dependencies and Distroless, and switched to Jiff with IANA 2026f. Cron times change in affected zones in Morocco, Canada, Cuba and Moldova. Scheduler skips obsolete slots; `SUN-SUN` means Sunday only and `L,LW` lists are supported.
-- Updated Envoy to `1.40.2` in Compose and S3Mock to `5.2.3` in Compose and Kubernetes.
-- Cron deploy and promote require Scheduler-supported IANA names and in-bounds stepped ranges (e.g. `1-59/2` for odd minutes). Use `*` instead of `?` outside day fields and `#L` for last occurrences in weekday ranges or steps.
-- **D1 upgrade:** Until all `system-runtime` replicas running `wdl.20261116.1` or earlier have exited, you can continue creating databases, but do not use live or deleted physical IDs as names in the same namespace. For existing collisions, pause only affected D1 mutations and binding deployments during this window.
-- **ECS upgrade:** Apply the new image configuration with `scheduler_desired_count = 0`. Restore the previous count as soon as all old Scheduler tasks have stopped and its new revision is selected. Do not overlap different cron rules. Other compatible services can roll independently.
+## wdl.20261210.1 - 2026-12-15
+
+- Updated workerd and Workers types to `1.20261210.1` and `5.20261210.1` with V8 16.0, RPC and stream fixes, Web Brotli and iterable `structuredClone()` transfers. Maximum compatibility date: `2026-12-24` (future UTC dates still rejected). No state migration is required from `wdl.20261116.1`.
+- Service RPC preserves `redirect: "error"` when both endpoints enable `fetch_redirect_error` (default from `2026-12-22`). Durable Object fetches honor the caller's redirect mode across owner hops.
+- Service and platform bindings reject RPC calls to `scheduled` and `queue`. Both names are reserved for internal dispatch.
+- D1 closes SQL cursors synchronously and prevents deleted IDs from resolving as names. D1 and Redis proxy clients reject redirects; redirected D1 queries return non-retryable `result-unknown`.
+- Gateway and AI WebSocket relays limit pending outgoing payloads to 32 MiB per destination. Native OTLP export is explicitly disabled.
+- User and System runtimes and the Compose/Kubernetes Gateway delay shutdown for 10 seconds within a 40-second grace period. ECS Gateway relies on ALB deregistration. Kubernetes requires 1.29+ with native sidecars enabled.
+- Scheduler now uses Jiff (IANA 2026f), skips obsolete slots and corrects cron times in parts of Canada, Cuba, Moldova and Morocco. `SUN-SUN` selects Sundays only; `L,LW` lists are supported. Deploy and promote require supported IANA zones, in-bounds stepped ranges, `?` only in day fields and `#L` for last occurrences in weekday ranges or steps.
+- Updated Rust to `1.100.1`, refreshed dependencies and Distroless, and upgraded Envoy (Compose) to `1.40.2` and S3Mock (Compose and Kubernetes) to `5.2.3`.
+- **D1 upgrade:** Until all `system-runtime` replicas running `wdl.20261116.1` or earlier exit, do not use live or deleted physical IDs as new database names in the same namespace. Pause only D1 mutations and binding deployments affected by existing collisions.
+- **ECS upgrade:** Use the [Scheduler rollout procedure](https://github.com/wdl-dev/wdl/blob/wdl.20261210.1/docs/modules/queues-cron.md#deployment--rollout-notes) to choose the cutover window. Switching between the old and new UTC firing times can skip or duplicate a local cron run. Apply the new images with `scheduler_desired_count = 0` and restore the previous count as soon as all old Scheduler tasks stop and the new revision is selected. Other compatible services can roll independently.
 
 ## wdl.20261116.1 - 2026-11-17
 
