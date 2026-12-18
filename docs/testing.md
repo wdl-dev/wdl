@@ -166,8 +166,8 @@ Worker-module integration also runs `test-workers/workerd-compat/config.capnp` i
 a separate workerd process inside the container. It checks console formatting
 exceptions and sustained short-lived native-wrapper allocation without forced GC.
 It also checks cyclic module loading, recovery after failed linking, stdio buffer
-ownership during JavaScript reentry, Node BlockList address matching, and native
-integer conversion boundaries. These cases run in the isolated test process so a
+ownership during JavaScript reentry, Node BlockList address matching, long host
+deadlines and native integer conversion boundaries. These cases run in isolation so a
 native crash fails the gate without taking down the shared integration runtime.
 The same fixture checks that an orphaned cross-request Promise rejects within a
 bounded call and that long native exception metadata is UTF-8-safe and bounded
@@ -176,15 +176,19 @@ initialization and reuse, imported-key DH, late GCM tags and non-extractable
 KeyObject-to-CryptoKey conversion, including rejection paths.
 They also check FileHandle I/O, temporary directory disposal, raw file URL bytes,
 diagnostics channel names, and byte consumers over Web streams.
+Default and opt-in deployments compare Blob/File and zlib encoding of lone
+surrogates, Node events argument validation and loose assertions.
 The web probes cover Blob coercion and line endings, Brotli, event capture,
-MessageChannel/EventSource delivery, iterable structured-clone transfers, user-timing
+MessageChannel/EventSource delivery, iterable structured-clone transfers, native
+error cloning, bounded TextEncoder writes, pre-aborted waits, user-timing
 details, JWK curve checks under `pedantic_wpt` and date-selected native APIs.
 Native HTTP probes contrast legacy and opt-in WebSocket URLs and redirect
 rejection. Both flag sets also exercise the Redis proxy client against a 307
 and verify the second endpoint receives no request. Service and DO tests cover
 repeatable critical-section callbacks, caller-side RPC disposal and SQL cursor
 release; Gateway verifies Blob frames.
-Request RPC round trips cover user, system and DO forwarding hosts; disposal tests
+Request RPC round trips preserve explicit signals through user, system and DO hosts.
+Live cancellation waits for the receiver to register its listener. Disposal tests
 hold the target behind an explicit release gate rather than a timing window.
 The stream tests verify byte-stream terminal-state reentry across completed request
 contexts without enabling experimental stream implementations.

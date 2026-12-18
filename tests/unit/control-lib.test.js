@@ -836,6 +836,7 @@ test("prepareBundle: compatibilityFlags preserved", () => {
     "auto_grpc_convert",
     "pipe_to_backward_propagation",
     "cache_option_preserves_cache_control",
+    "enable_abortsignal_rpc",
     "nodejs_process_version_24",
   ];
   const { meta } = prepareBundle(
@@ -991,7 +992,8 @@ test("workerd maximum date and experimental flags follow the exact dependency pi
   assert.equal(WORKERD_EXPERIMENTAL_COMPAT_FLAGS.includes("nodejs_process_version_24"), false);
   assert.ok(WORKERD_EXPERIMENTAL_COMPAT_FLAGS.includes("import_defer"));
   assert.ok(WORKERD_EXPERIMENTAL_COMPAT_FLAGS.includes("typescript_strip_types"));
-  assert.equal(WORKERD_EXPERIMENTAL_COMPAT_FLAGS.length, 46);
+  assert.equal(WORKERD_EXPERIMENTAL_COMPAT_FLAGS.includes("enable_abortsignal_rpc"), false);
+  assert.equal(WORKERD_EXPERIMENTAL_COMPAT_FLAGS.length, 45);
   // The new module registry graduated upstream, but WDL's generated wrapper is
   // the actual loader main module and cannot preserve tenant import.meta.main.
   assert.equal(WORKERD_EXPERIMENTAL_COMPAT_FLAGS.includes("new_module_registry"), false);

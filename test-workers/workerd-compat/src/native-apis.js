@@ -40,9 +40,10 @@ function responseProbe() {
 
 async function nodeProbe() {
   // These imports are only resolved by the Node-enabled deployment.
-  const { createSecretKey, KeyObject } = await import("node:crypto");
+  const { createSecretKey, KeyObject, randomUUIDv7 } = await import("node:crypto");
   const { createRequire } = await import("node:module");
   const { default: process } = await import("node:process");
+  const url = await import("node:url");
   const rawKey = createSecretKey(Uint8Array.of(1, 2, 3, 4, 5));
   const aesKey = await crypto.subtle.importKey(
     "raw", new Uint8Array(16), "AES-GCM", true, ["encrypt"]
@@ -54,6 +55,31 @@ async function nodeProbe() {
     aesKeyBytes: KeyObject.from(aesKey).symmetricKeySize,
     processMatchesImport: requiredProcess === process,
     bareProcessMatchesPrefixed: require("process") === requiredProcess,
+    urlPatternMatchesGlobal: url.URLPattern === URLPattern,
+    uuidV7: /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(randomUUIDv7()),
+  };
+}
+
+async function compatibilityProbe() {
+  const assert = await import("node:assert");
+  const { listenerCount } = await import("node:events");
+  const { crc32 } = await import("node:zlib");
+  const { Buffer } = await import("node:buffer");
+  const lone = "\ud800";
+  function result(fn) {
+    try {
+      return fn() ?? "ok";
+    } catch (error) {
+      return error.code;
+    }
+  }
+  return {
+    blob: [...await new Blob([lone]).bytes()],
+    file: [...await new File([lone], "probe").bytes()],
+    crcMatchesUtf8: crc32(lone) === crc32(Buffer.from(lone)),
+    listenerCount: result(() => listenerCount({}, "probe")),
+    equal: result(() => assert.equal(1, "1")),
+    strict: result(() => assert.strict.equal(1, "1")),
   };
 }
 
@@ -63,6 +89,7 @@ export default {
       case "/temporal": return Response.json(temporalProbe());
       case "/response": return Response.json(responseProbe());
       case "/node": return Response.json(await nodeProbe());
+      case "/compatibility": return Response.json(await compatibilityProbe());
       default: return new Response(null, { status: 404 });
     }
   },

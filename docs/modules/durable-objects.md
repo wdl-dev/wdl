@@ -633,6 +633,12 @@ logs do not measure the lifetime of backend WebSocket recovery after the initial
   over by lease expiry.
 - EFS shared storage is safe only because owner lease + generation fence keep one writer
   per owner scope.
+- During a rolling upgrade from workerd 2026-12-10 to 2026-12-16, wait until all
+  do-runtime readers have upgraded before storing `QuotaExceededError` values or
+  relying on custom `DOMException` properties in `ctx.storage`. The new reader can
+  read existing exceptions. The old reader cannot decode the new error type and
+  drops custom properties on `DOMException`. Before a downgrade, use the new reader
+  to rewrite affected values as plain data.
 - A best-effort downgrade of a localDisk volume from workerd 2026-07-03 or later to
   2026-07-01 should apply the scheduler-metadata cleanup documented in the
   [infra rollout notes](infra.md#deployment--rollout-notes).
@@ -683,6 +689,11 @@ logs do not measure the lifetime of backend WebSocket recovery after the initial
 
 ## Known Constraints And Non-Goals
 
+- Do not persist error objects whose own properties refer back to the error, even
+  indirectly. This affects ordinary `Error` objects as well as `DOMException` and
+  `QuotaExceededError`. `ctx.storage.put()` can succeed even though a later read
+  cannot deserialize the value. Store plain fields such as `{ name, message, code }`
+  instead. Cycles between plain objects are supported.
 - Native facet SQLite storage is not physically purged on worker delete in the current
   lifecycle.
 - Whole-worker delete removes the active `worker:do-storage:<ns>:<worker>` pointer and
@@ -724,13 +735,6 @@ logs do not measure the lifetime of backend WebSocket recovery after the initial
   remains retryable once for every method because it proves dispatch did not reach tenant
   code. Ordinary invoke owner hints are sanitized rather than followed.
 - Renamed/deleted migrations are deferred.
-- Tenant code can terminate the entire do-runtime process by aborting or deleting
-  a child facet, or cloning over it, during that child's RPC callback into its
-  parent ([unmerged workerd proposal #8285](https://github.com/cloudflare/workerd/pull/8285)).
-  That proposal is closed without merging; the limitation remains in the pinned binary.
-  This can interrupt other objects hosted in the same process. WDL ownership
-  fences do not prevent this native teardown failure; ordinary host-actor facet
-  retirement does not use this callback path.
 - Long handlers still need user-level care; lease-budget watchdogs protect platform
   ownership and narrow failover races, not every storage call or the final SQLite
   commit point.

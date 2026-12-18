@@ -17,7 +17,7 @@ resource "aws_elasticache_replication_group" "valkey" {
   description          = "${var.name} Valkey single-shard primary/replica"
 
   engine         = "valkey"
-  engine_version = "9.1"
+  engine_version = "9.2"
   node_type      = "cache.t4g.small"
   port           = 6379
 

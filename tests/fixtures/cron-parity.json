@@ -133,6 +133,20 @@
     "nextMs": 1795996800000
   },
   {
+    "id": "reject-trailing-text-after-nearest-weekday",
+    "cron": "0 0 15W5 * *",
+    "timezone": "UTC",
+    "afterMs": 1793491200000,
+    "nextMs": null
+  },
+  {
+    "id": "reject-trailing-text-after-last-weekday",
+    "cron": "0 0 LW5 * *",
+    "timezone": "UTC",
+    "afterMs": 1793491200000,
+    "nextMs": null
+  },
+  {
     "id": "last-sunday-zero",
     "cron": "0 0 * * 0L",
     "timezone": "UTC",

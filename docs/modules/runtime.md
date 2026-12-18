@@ -284,6 +284,12 @@ receiver must independently enable this behavior by flag or compatibility date
 (`2026-12-22` or later, unless explicitly disabled).
 Existing `follow` and `manual` request behavior is unchanged.
 
+The same hosts enable `enable_abortsignal_rpc` to reserialize signals in both
+directions. Each tenant sending an explicit signal must opt in, including a
+target returning one. A received signal does not keep either request alive.
+An incoming fetch request's own signal is omitted from a serialized `Request`
+unless the sender also enables `request_signal_passthrough`.
+
 Cross-namespace service bindings require a target `[[exports]]` entry for the bound
 entrypoint, including `entrypoint = "default"` for the default export. The entry's
 `allowed_callers` controls cross-namespace access; `["*"]` opens the entrypoint to any

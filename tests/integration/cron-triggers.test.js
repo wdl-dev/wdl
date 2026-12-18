@@ -424,6 +424,22 @@ test("runtime POST /_scheduled: handler throw surfaces as 200 outcome:error (not
   assert.ok(parsed.error, "error field must be non-empty");
 });
 
+test("runtime POST /_scheduled includes rejected waitUntil work in the event outcome", async () => {
+  const ns = uniqueNs("sched");
+  const version = await deployAndPromote(ns, "w", {
+    code: `export default {
+      scheduled(_controller, _env, ctx) {
+        ctx.waitUntil(scheduler.wait(0).then(() => { throw new Error("background failure"); }));
+      },
+    };`,
+  });
+  const res = runtimeDispatchPost("/_scheduled", {
+    "x-worker-id": gatewayWorkerId(ns, "w", version),
+  }, { scheduledTime: Date.now(), cron: "*/5 * * * *" });
+  assert.equal(res.status, 200, res.body);
+  assert.equal(responseJson(res).outcome, "error");
+});
+
 test("runtime POST /_scheduled rejects malformed body with 400", async () => {
   const ns = uniqueNs("sched");
   const version = await deployAndPromote(ns, "w", { code: SCHEDULED_RECORDER });

@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { redisConformanceCases } from "../helpers/redis-conformance-cases.js";
-import { setupIntegrationSuite, uniqueNs } from "./helpers/index.js";
+import { queueStreamKey, setupIntegrationSuite, uniqueNs } from "./helpers/index.js";
+import { composeExec } from "./helpers/compose.js";
 import {
   redisCommand,
   redisCopy,
@@ -24,6 +25,11 @@ import {
   redisSet,
   redisSetIfEq,
   redisDelIfEq,
+  redisXAdd,
+  redisXGroupCreate,
+  redisXLen,
+  redisXPendingCount,
+  redisXReadGroup,
   redisZAdd,
   redisZRange,
 } from "./helpers/redis.js";
@@ -81,4 +87,47 @@ test("real redis conformance: HSET clears an existing hash field TTL", () => {
 
   assert.equal(redisHGet(key, "value"), "new");
   assert.equal(Number(redisCommand(["HPTTL", key, "FIELDS", "1", "value"])), -1);
+});
+
+test("real Valkey: XACKDEL only removes pending IDs and KEEPREF preserves other groups", () => {
+  const key = uniqueNs("redisconf-ack");
+  const db = { db: 1 };
+  const ack = (/** @type {string} */ group, /** @type {string[]} */ ids) =>
+    redisCommand(["XACKDEL", key, group, "KEEPREF", "IDS", String(ids.length), ...ids], db)
+      .split("\n").map(Number);
+
+  assert.deepEqual(ack("first", ["0-0"]), [-1]);
+  assert.equal(redisExists(key, db), false, "the startup probe must not create a stream");
+  const pending = redisXAdd(key, { data: "pending" }, db);
+  const unread = redisXAdd(key, { data: "unread" }, db);
+  for (const group of ["first", "second"]) {
+    redisXGroupCreate(key, group, db);
+    redisXReadGroup(key, group, "reader", db);
+  }
+  assert.deepEqual(ack("first", ["0-0", pending, unread, pending]), [-1, 1, -1, -1]);
+  assert.equal(redisXPendingCount(key, "first", db), 0);
+  assert.equal(redisXPendingCount(key, "second", db), 1);
+  assert.deepEqual(ack("second", [pending]), [1]);
+  assert.equal(redisXLen(key, db), 1, "the unread message stays in the stream");
+});
+
+test("Scheduler refuses startup when XACKDEL is allowed only on business queues", () => {
+  const user = uniqueNs("queue-acl");
+  const password = crypto.randomUUID();
+  const stream = queueStreamKey(user, "jobs");
+  assert.equal(redisCommand([
+    "ACL", "SETUSER", user, "reset", "on", `>${password}`, "+@connection", "+xackdel", `~${stream}`,
+  ]), "OK");
+  try {
+    assert.equal(redisCommand([
+      "ACL", "DRYRUN", user, "XACKDEL", stream, "wdl-scheduler", "KEEPREF", "IDS", "1", "0-0",
+    ]), "OK");
+    // The running Scheduler owns the health port. The probe must fail before bind;
+    // skipping it would give an address-in-use error instead of NOPERM.
+    assert.throws(() => composeExec("scheduler", ["/scheduler"], {
+      env: { DATA_REDIS_URL: `redis://${user}:${password}@redis:6379/1` },
+    }), /Scheduler requires XACKDEL on 'queue:__system__:scheduler-probe:s'.*\b(?:NoPerm|NOPERM)\b/);
+  } finally {
+    redisCommand(["ACL", "DELUSER", user]);
+  }
 });

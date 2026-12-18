@@ -185,6 +185,7 @@ do-runtime 围绕 actor residency 选择、owner resolution、session-policy fen
 - 跨 tier DO protocol 变化遵循 [infra rollout 注意事项](infra.zh.md#部署--rollout-注意事项)中的 reader-before-writer 流程。
 - workerd 进程终止前应先 drain，让 owned shard 释放，或通过 lease expiry failover。
 - EFS shared storage 只有在 owner lease + generation fence 保证每个 owner scope 单 writer 时才安全。
+- 从 workerd 2026-12-10 滚动升级到 2026-12-16 时，等所有 do-runtime 读取端升级完毕后，再通过 `ctx.storage` 持久化 `QuotaExceededError` 或依赖 `DOMException` 自定义属性。新版本能读取已有异常；旧版本无法解码新增的错误类型，读取 `DOMException` 时也会丢弃自定义属性。降级前，用新版读取端将受影响的值改写为普通数据。
 - Best-effort 尝试把 localDisk volume 从 workerd 2026-07-03 或更高版本降回 2026-07-01 时，应执行 [infra rollout 注意事项](infra.zh.md#部署--rollout-注意事项)中的 scheduler metadata cleanup。
 - 这项 cleanup 只恢复进程启动。降回 workerd 2026-07-01 前，必须重写或删除通过 `ctx.storage.put()` 持久化的 `Blob`，因为该版本无法反序列化这些值。
 - Drain 和 renew 必须打本地 `127.0.0.1:8788` service。Service Connect 或 Kubernetes service alias 可能命中其他 task，不能表达 local-owner release semantics。
@@ -220,6 +221,7 @@ do-runtime 围绕 actor residency 选择、owner resolution、session-policy fen
 
 ## 已知约束和非目标
 
+- 不要持久化自有属性直接或间接指回错误本身的对象，包括普通 `Error`、`DOMException` 和 `QuotaExceededError`。`ctx.storage.put()` 可能成功，但后续读取时无法反序列化该值。建议改存 `{ name, message, code }` 等普通字段。普通对象之间的循环引用不受此限制。
 - 当前 lifecycle 不会在 worker delete 时物理清除 native facet SQLite storage。
 - Whole-worker delete 会删除 active `worker:do-storage:<ns>:<worker>` pointer，并在 delete commit 后请求 Workflows 删除 internal DO alarm jobs；pointer 消失后，旧 facet 的 late `setAlarm()` 写入会被忽略。Cleanup 会 fence 到被删除的 `doStorageId`，因此同名 worker 以新 storage id redeploy 后不会被旧 delete 扫掉。如果 best-effort cleanup 失败，远期残留 alarm job 可能留在 DB 2 直到到期；随后 dispatch 会因为 storage pointer 已消失而自清理。Owner claim 会 WATCH 同一把 per-worker delete lock 和 storage pointer，每次 actor-side dispatch assertion 也会在 owner/storage snapshot 中读取该 lock；只有 `whole` lock kind 会拒绝 active storage，因此删除 inactive version 不会中断 active worker，而 whole-worker delete 也不会漏掉最终 scan 之后创建的 owner/generation 或 object-registry state。`do:objects:<doStorageId>` 会作为未来 platform cleanup 的 tombstone 保留。
 - DO object registry 写入是 best-effort。Registry 写失败时 dispatch 会继续，因此 tombstone set 可能不完整；未来 cleanup 必须容忍缺失 member，并把 active storage pointer、owner/alarm state 当成更强的 lifecycle signal。
@@ -227,5 +229,4 @@ do-runtime 围绕 actor residency 选择、owner resolution、session-policy fen
 - Cached WebSocket owner 只有返回合法、可信的 same-shard hint 或窄的 pre-dispatch ownership race 时才可以触发一次 router rediscovery，因为最终 101 仍由新解析出的 owner endpoint 建立；broad ownership error、malformed/wrong-shard control response 或 router handoff 后的 direct failure 会返回净化后的终态 error。
 - 无可信标记的 ordinary fetch/RPC direct failure 只有安全的 `GET`/`HEAD` request 会 fall back 到 router。非幂等 method 和 RPC 在 outcome 可能未知时返回 `owner_unavailable`。只有明确、可信的 stale-owner/owner-race response 对所有 method 都可重试一次，因为它证明 dispatch 未进入 tenant code；ordinary invoke owner hint 会被净化而不会被跟随。
 - Renamed/deleted migrations 延后。
-- 租户可在自己创建的子 facet 回调父对象的原生 RPC handler 中调用 `abort()`、`delete()`，或用 `clone()` 覆盖该子 facet，终止整个 do-runtime 进程，并中断同进程承载的其他对象（[未合并的 workerd proposal #8285](https://github.com/cloudflare/workerd/pull/8285)）。该 proposal 已关闭但未合并，当前固定的 binary 仍有此限制。WDL ownership fence 不会阻止这一原生 teardown 故障；普通 host-actor facet retirement 不走这条 callback 路径。
 - 长 handler 仍需要用户自己注意；lease-budget watchdog 保护平台 ownership 并缩窄 failover race，不 fence 每一次 storage call 或最终 SQLite commit point。

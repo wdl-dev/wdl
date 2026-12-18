@@ -58,7 +58,7 @@ const config :Workerd.Config = (
     )),
     (name = "node-boundaries", worker = (
       compatibilityDate = "2026-04-24",
-      compatibilityFlags = ["nodejs_compat"],
+      compatibilityFlags = ["nodejs_compat", "no_nodejs_global_timers"],
       modules = [(name = "node-boundaries.js", esModule = embed "node-boundaries.js")],
     )),
     (name = "rpc-streams", worker = (

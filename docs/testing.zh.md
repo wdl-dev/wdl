@@ -119,7 +119,9 @@ Worker-module integration 还会在容器内的独立 workerd 进程中运行 `t
 
 Web probe 覆盖 Blob 转换和换行处理、Brotli、event capture、MessageChannel/EventSource 投递、可迭代的 structured-clone transfer 列表、user-timing detail、`pedantic_wpt` 下的 JWK 曲线校验和按日期启用的 native API。原生 HTTP probe 对比 legacy 与 opt-in 的 WebSocket URL 和 redirect 拒绝语义。两组 flag 都会验证 Redis 代理客户端遇到 307 时不会向第二个地址发送请求。Service/DO 测试覆盖 critical-section callback 重复调用、caller-side RPC dispose 和 SQL cursor 释放；Gateway 验证 Blob frame 转发。
 
-Request RPC 往返覆盖 user、system 和 DO 转发宿主；dispose 测试使用显式 release gate 保持目标未完成，不依赖时序窗口。
+原生探针还覆盖宿主长时限。默认与 opt-in 部署对比 Blob/File 和 zlib 的孤立代理项编码、Node events 参数校验和宽松断言。Web 探针也验证原生异常克隆、TextEncoder 在指定视图内写入，以及已取消信号的等待行为。
+
+Request RPC 往返验证 user、system 和 DO 转发宿主保留显式信号。实时取消用例等接收端注册监听器后才发送取消；dispose 测试使用显式 release gate 保持目标未完成，不依赖时序窗口。
 
 HTTP-to-RPC pipe probe 通过 TCP 读取运行中 user-runtime 的 `/_healthz`，检查完整传输与单次 close，包括 `preventClose` 路径。Integration runner 同时检查捕获的 native diagnostics：重复 stream `end()` 可能只记录内部错误，即使断言与进程退出状态都成功。
 

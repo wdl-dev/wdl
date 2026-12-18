@@ -12,10 +12,10 @@ export const consoleFormatting = {
 
 export const shortLivedWrappers = {
   test() {
-    // Exceed the pre-fix native pointer-table capacity without retaining objects
-    // or forcing GC: allocation must itself trigger reclamation.
-    let encoding;
-    for (let i = 0; i < 40_000_000; i++) encoding = new TextEncoder().encoding;
-    if (encoding !== "utf-8") throw new Error("unexpected TextEncoder encoding");
+    // Headers is a native JSG wrapper. Allocation alone must trigger reclamation
+    // before the native pointer table fills, without retaining objects or forcing GC.
+    let present;
+    for (let i = 0; i < 40_000_000; i++) present = new Headers().has("x");
+    if (present !== false) throw new Error("unexpected header in empty Headers");
   },
 };

@@ -7,6 +7,21 @@ import { match, strictEqual, throws } from "node:assert";
 import { writeSync } from "node:fs";
 import { BlockList } from "node:net";
 
+export const longHostDeadline = {
+  async test() {
+    // Node timers would shorten this delay to 1 ms.
+    let expired = false;
+    const timer = setTimeout(() => { expired = true; }, 2 ** 31);
+    try {
+      strictEqual(typeof timer, "number");
+      await scheduler.wait(10);
+      strictEqual(expired, false);
+    } finally {
+      clearTimeout(timer);
+    }
+  },
+};
+
 function assertStdioSnapshot(mutate) {
   const lineCount = 64;
   const buffer = new ArrayBuffer(lineCount * 5, { maxByteLength: 1024 });

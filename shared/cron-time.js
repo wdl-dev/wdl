@@ -25,7 +25,7 @@ export function validateCronFields(cron, timezone) {
   if (parts[0].includes("?") || parts[1].includes("?") || parts[3].includes("?")) {
     throw new Error("use '*' instead of '?' in the minute, hour and month fields");
   }
-  // JS Croner checks only the values visited by the step, not a skipped endpoint.
+  // Promote must also check range ends for retained triggers that skip parseCron().
   for (const [i, part] of parts.entries()) {
     if (!part.includes("/")) continue;
     for (const [, end] of part.matchAll(/-(\d+)\//g)) {

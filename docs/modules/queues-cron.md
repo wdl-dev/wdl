@@ -223,8 +223,11 @@ Queue dispatch is stream-driven rather than wall-clock driven:
    and updates the in-memory registry, so a promoted consumer version does not wait for
    the next reconcile tick once messages are selected.
    `max_batch_timeout_ms` is not a batching wait window in the current model.
-4. Runtime returns a queue outcome envelope. Explicit `ack`, explicit `retry`, batch
-   retry, and implicit ack are resolved in scheduler. Retry and DLQ transitions execute
+4. Runtime returns a queue outcome envelope. Scheduler resolves explicit and implicit
+   acknowledgements and per-message or batch retries. Acknowledged IDs in each batch
+   share one `XACKDEL ... KEEPREF` command. It removes only entries pending in the
+   `wdl-scheduler` group. IDs already retired by another dispatch or orphan cleanup
+   do not increment the ack counter. Retry and DLQ transitions execute
    as independent atomic scripts inside one transport pipeline: all target writes
    complete before the source entry is acknowledged and deleted. A target-side error
    therefore retains that source entry and does not prevent healthy transitions later
@@ -324,8 +327,9 @@ Cron:
   rather than retrying scheduled events.
 - Stranded old slots advance without firing. Missed cron events are skipped after
   outage.
-- Handler failures are returned as `outcome:"error"` with HTTP 200 from runtime so
-  scheduler does not treat user-code failure as transport retry.
+- Only a native scheduled outcome of `ok` is successful. Handler exceptions,
+  rejected `waitUntil()` tasks and native limit failures return `outcome:"error"`
+  with HTTP 200 so Scheduler does not retry the event.
 
 Queues:
 
@@ -406,6 +410,17 @@ for loaded worker execution.
 
 ## Deployment / Rollout Notes
 
+Upgrade the queue data endpoint (`DATA_REDIS_URL`, falling back to `REDIS_URL`)
+to Valkey 9.2 or later before rolling Scheduler. Preserve existing streams, consumer
+groups and pending entries during the upgrade.
+
+Scheduler's Valkey ACL must allow `XACKDEL` on both the business queue streams and
+the fixed probe key `queue:__system__:scheduler-probe:s`. If the ACL excludes that
+key, Valkey returns `NOPERM` and Scheduler exits before health checks or dispatch
+begin. Look for the probe key and `NoPerm: No permissions to access a key` in
+Scheduler's stderr. The probe uses the reserved ID `0-0`, so it creates no stream
+and cannot acknowledge a real message.
+
 If a release changes how Scheduler evaluates cron expressions or time zones,
 pause Scheduler alone. Before upgrading, compare the old and new UTC firing times
 for each affected local cron occurrence near the cutover. Where possible, finish
@@ -462,6 +477,11 @@ Representative test anchors:
   `tests/integration/queues-orphan-and-control.test.js`,
   `tests/integration/queues-batch-and-isolation.test.js`
 - `tests/integration/queue-native-dispatch.test.js`
+- `tests/integration/redis-conformance.test.js`: `XACKDEL KEEPREF` behavior for
+  unread messages, duplicate IDs and other consumer groups, plus startup refusal
+  when the Scheduler ACL excludes the probe key.
+- `tests/integration/scheduler-shutdown-drain.test.js`: in-flight acknowledgements
+  during shutdown.
 
 ## Known Constraints And Non-Goals
 

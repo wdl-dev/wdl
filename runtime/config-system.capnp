@@ -132,8 +132,11 @@ const loaderWorker :Workerd.Worker = (
     (name = "@wdl-dev/aws-sigv4",    esModule = embed "../shared/vendor/aws-sigv4.js"),
   ],
   compatibilityDate = "2026-04-24",
-  # Service RPC forwards Request values under the receiving host's flags.
-  compatibilityFlags = ["nodejs_compat", "service_binding_extra_handlers", "enable_request_signal", "fetch_redirect_error"],
+  # Service RPC must deserialize redirect-error Requests and reserialize AbortSignals.
+  compatibilityFlags = [
+    "nodejs_compat", "no_nodejs_global_timers", "service_binding_extra_handlers",
+    "enable_request_signal", "fetch_redirect_error", "enable_abortsignal_rpc"
+  ],
   globalOutbound = "network",
   bindings = [
     (name = "SERVICE_NAME", text = "system-runtime"),
@@ -288,7 +291,8 @@ const controlWorker :Workerd.Worker = (
     (name = "@wdl-dev/aws-sigv4",    esModule = embed "../shared/vendor/aws-sigv4.js"),
   ],
   compatibilityDate = "2026-04-24",
-  compatibilityFlags = ["nodejs_compat"],
+  # Keep long D1 and tail session deadlines on web timers.
+  compatibilityFlags = ["nodejs_compat", "no_nodejs_global_timers"],
   globalOutbound = "network",
   bindings = [
     (name = "SERVICE_NAME",           text = "control"),

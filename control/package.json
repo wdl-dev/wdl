@@ -6,6 +6,6 @@
   "type": "module",
   "dependencies": {
     "@wdl-dev/aws-sigv4": "^3.0.4",
-    "croner": "^11.1.0"
+    "croner": "^11.2.0"
   }
 }

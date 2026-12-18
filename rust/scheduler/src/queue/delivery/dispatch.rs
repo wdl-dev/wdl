@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use redis::Value;
+use redis::streams::{StreamDeletionPolicy, XAckDelStatusCode};
 use serde::Serialize;
 use serde_json::json;
 
@@ -15,6 +15,18 @@ use super::retry::{
     record_queue_dispatch_failures, record_queue_messages, retry_messages_batch,
     terminal_messages_batch,
 };
+
+pub(crate) fn queue_ack_command(
+    stream_key: &str,
+    ids: &[impl redis::ToSingleRedisArg],
+) -> redis::Cmd {
+    redis::Cmd::xack_del(
+        stream_key,
+        CONSUMER_GROUP,
+        ids,
+        StreamDeletionPolicy::KeepRef,
+    )
+}
 
 pub(crate) async fn apply_queue_outcome(
     state: &AppState,
@@ -83,28 +95,23 @@ pub(crate) async fn apply_queue_outcome(
         }
         OutcomePlan::Normal { to_ack, to_retry } => {
             if !to_ack.is_empty() {
-                let acked = to_ack.len();
                 let ids = to_ack
                     .into_iter()
                     .map(|message| message.stream_id)
                     .collect::<Vec<_>>();
-                let key = stream_key.to_string();
-                state
+                let replies: Vec<XAckDelStatusCode> = state
                     .data_redis
                     .with_conn(async |mut conn| {
-                        redis::pipe()
-                            .atomic()
-                            .cmd("XACK")
-                            .arg(&key)
-                            .arg(CONSUMER_GROUP)
-                            .arg(&ids)
-                            .cmd("XDEL")
-                            .arg(&key)
-                            .arg(&ids)
-                            .query_async::<Value>(&mut conn)
+                        queue_ack_command(stream_key, &ids)
+                            .query_async(&mut conn)
                             .await
                     })
                     .await?;
+                // A concurrent delivery or orphan sweep can retire a pending ID first.
+                let acked = replies
+                    .into_iter()
+                    .filter(|status| *status == XAckDelStatusCode::AcknowledgedAndDeleted)
+                    .count();
                 record_queue_messages(&state.metrics, "ack", acked);
             }
             let retries = to_retry
@@ -254,6 +261,25 @@ pub(crate) async fn dispatch_messages(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_fixtures::parse_packed_commands;
+
+    #[test]
+    fn queue_ack_sends_all_ids_once_and_preserves_other_groups_pending_references() {
+        let command = queue_ack_command("queue:demo:jobs:s", &["1-0", "2-0"]);
+        assert_eq!(
+            parse_packed_commands(&command.get_packed_command()),
+            [vec![
+                "XACKDEL",
+                "queue:demo:jobs:s",
+                "wdl-scheduler",
+                "KEEPREF",
+                "IDS",
+                "2",
+                "1-0",
+                "2-0",
+            ]]
+        );
+    }
 
     fn msg(id: &str, stream_id: &str) -> QueueMessage {
         QueueMessage {

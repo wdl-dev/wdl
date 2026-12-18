@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Updated workerd and Workers types to `1.20261216.1` and `5.20261216.1`. Maximum compatibility date: `2026-12-30` (future UTC dates still rejected). Includes upstream facet teardown fixes and native `QuotaExceededError` support.
+- Service RPC forwards explicit `AbortSignal` values for senders using `enable_abortsignal_rpc`. Scheduled events report all non-success outcomes as errors without retrying.
+- **DO upgrade:** Wait for all `do-runtime` readers to upgrade before persisting `QuotaExceededError` or relying on custom `DOMException` properties in `ctx.storage`.
+- Raised the Compose, Kubernetes and ElastiCache baseline to Valkey 9.2. Upgrade the queue data endpoint before Scheduler. Scheduler checks for `XACKDEL` at startup and uses it to acknowledge and delete a batch in one command. No key migration is required.
+- Refreshed Node and Rust dependencies, including Croner `11.2.0` in Control and `5.1.0` in Scheduler, redis-rs `1.8.5` and OXC Parser `0.163.0`.
+
 ## wdl.20261210.1 - 2026-12-15
 
 - Updated workerd and Workers types to `1.20261210.1` and `5.20261210.1` with V8 16.0, RPC and stream fixes, Web Brotli and iterable `structuredClone()` transfers. Maximum compatibility date: `2026-12-24` (future UTC dates still rejected). No state migration is required from `wdl.20261116.1`.

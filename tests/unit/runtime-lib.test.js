@@ -452,6 +452,7 @@ test("bundleToWorkerCode: compatibilityFlags merge user-declared with old-date p
     "auto_grpc_convert",
     "pipe_to_backward_propagation",
     "cache_option_preserves_cache_control",
+    "enable_abortsignal_rpc",
   ];
   const code = bundleToWorkerCode(
     mkBundle(

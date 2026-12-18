@@ -10,7 +10,10 @@ async function bytesProbe() {
   } catch (error) {
     invalidGet = error.name;
   }
+  const bytes = new Uint8Array(9).fill(1);
+  const encoded = new TextEncoder().encodeInto("a\u20ac\ud800!", bytes.subarray(1, 8));
   return {
+    encoded, bytes: [...bytes],
     brotli: await new Response(decompressed).text(),
     blobEndings: await new Blob(["a\r\nb\r", Uint8Array.of(13)], { endings: "native" }).text(),
     fileEndings: await new File(["a\r\nb"], "probe.txt", { endings: "transparent" }).text(),
@@ -91,7 +94,7 @@ async function websocketProbe() {
   }
 }
 
-function cloneProbe() {
+async function cloneProbe() {
   const bytes = Uint8Array.of(1, 0, 255);
   const clone = structuredClone(bytes, { transfer: new Set([bytes.buffer]) });
   let invalidTransfer;
@@ -100,7 +103,18 @@ function cloneProbe() {
   } catch (error) {
     invalidTransfer = error.name;
   }
-  return { sourceLength: bytes.byteLength, clone: [...clone], invalidTransfer };
+  const reason = new DOMException("stop", "AbortError");
+  reason.note = "custom";
+  const error = structuredClone(reason);
+  const limit = structuredClone(new QuotaExceededError("limit", { quota: 80, requested: 100 }));
+  const sameReason = await scheduler.wait(0, { signal: AbortSignal.abort(reason) })
+    .then(() => false, (err) => err === reason);
+  return {
+    sourceLength: bytes.byteLength, clone: [...clone], invalidTransfer,
+    error: [Error.isError(error), error.name, error.message, error.code, error.note],
+    limit: [Error.isError(limit), limit.name, limit.quota, limit.requested],
+    sameReason,
+  };
 }
 
 function timingProbe() {
@@ -151,7 +165,7 @@ export default {
       case "/bytes": return Response.json(await bytesProbe());
       case "/events": return Response.json(await eventsProbe());
       case "/websocket": return Response.json(await websocketProbe());
-      case "/clone": return Response.json(cloneProbe());
+      case "/clone": return Response.json(await cloneProbe());
       case "/timing": return Response.json(timingProbe());
       case "/crypto": return Response.json(await cryptoProbe());
       case "/jwk": return Response.json(await jwkCurveProbe());

@@ -161,6 +161,10 @@ binding to the deterministic fake provider Worker.
 
 ## Redis / Storage Contracts
 
+Compose, Kubernetes and Terraform target Valkey 9.2. Keep a single non-cluster
+shard and upgrade the [queue data endpoint](queues-cron.md#deployment--rollout-notes)
+before starting Scheduler. The engine upgrade does not change the key layout.
+
 Logical DB split:
 
 - DB 0 on the Control endpoint: control-plane metadata.
@@ -219,6 +223,11 @@ Stateful storage:
 - In addition to the Fargate task memory limit, D1 and DO workerd containers set
   explicit container memory hard limits. DO also reserves memory for its local
   redis-proxy sidecar.
+- Leave `WORKERD_ISOLATE_MEMORY_MB` unset. Unlike `workerd test`, `workerd serve`
+  validates it at startup (0 to 3584 MiB). WDL does not set `limits.memoryMb` on
+  static Workers or loader bindings, so this variable affects both hosts and
+  loaded Workers. A positive value can cause workerd to restart an isolate or
+  unload a Worker under memory pressure. It is not a hard process memory limit.
 - do-runtime defaults `DO_PREVENT_EVICTION` to `true`, keeping host actors resident so
   current workerd actor eviction cannot interrupt in-flight hibernatable WebSocket
   operations. Explicit `false` enables eviction for validated workloads but is not a
@@ -258,6 +267,11 @@ Stateful storage:
   utilization. It is separate from WDL's own Prometheus metrics and bounded-label
   logging contracts.
 - CloudWatch/EFK log ingestion beyond the Terraform defaults is deployment-configured.
+- Valkey 9.2 [`HOTKEYS GET`](https://valkey.io/commands/hotkeys-get/) reports
+  estimated QPS per key on one node, not memory use. Tracking is off by default
+  (`hotkeys-top-k = 0`); enabling it on ElastiCache requires a custom parameter
+  group. Use `MEMORY USAGE` for individual key sizes. Keep raw key names out of
+  metric labels.
 
 Production and local workerd configs explicitly set `tracing = ()`. This disables
 native OTLP export, including the environment fallback; tenant logs continue through
@@ -318,6 +332,9 @@ on older instances. Convergence alone does not replay failed requests. Operators
 may sequence readers first, pause affected writes, or use a maintenance window to
 avoid this risk. Protocol or storage-format changes still follow the procedure
 above and any release-specific gates.
+
+For changes to serialized exception values in DO storage, see the
+[DO rollout notes](durable-objects.md#deployment--rollout-notes).
 
 Internal auth rotation is dual-read / single-write, but it is not rolling-safe:
 callers always send `WDL_INTERNAL_AUTH_TOKEN`, and receivers accept current plus

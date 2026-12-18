@@ -436,6 +436,19 @@ test("handleScheduledDispatch maps service_binding_extra_handlers exception outc
   assert.equal(body.error, "thrown by handler");
 });
 
+test("handleScheduledDispatch reports native limit outcomes without inviting retries", async () => {
+  const scope = makeScope();
+  const res = await handleScheduledDispatch({
+    request: jsonRequest({ scheduledTime: 123, cron: "* * * * *" }),
+    scope,
+    stub: makeStub({ async scheduled() { return { outcome: "exceededMemory", noRetry: false }; } }),
+  });
+  const body = await readJsonResponse(res, 200);
+  assert.equal(body.outcome, "error");
+  assert.match(body.error, /exceededMemory/);
+  assert.deepEqual(scope.errors, [body.error]);
+});
+
 test("handleQueuedDispatch decodes queue messages before JSRPC dispatch", async () => {
   /** @type {any[]} */
   const calls = [];

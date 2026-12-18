@@ -195,6 +195,11 @@ a mutable tag. Repushing `:latest` does not roll unchanged services; for
 protocol-compatible updates, use `aws ecs update-service --force-new-deployment`
 when intentionally keeping a mutable tag.
 
+Upgrade the node-based ElastiCache replication group to Valkey 9.2 before
+rolling the Scheduler image. Wait for the engine update to complete on the
+primary and replicas. Keep `default.valkey9` and cluster mode disabled.
+See the [queue requirements](../docs/modules/queues-cron.md#deployment--rollout-notes).
+
 Schema or cross-tier protocol changes require the owning module's maintenance
 procedure. In particular, the
 [Workflow schema-3 runbook](../docs/modules/workflows.md#deployment--rollout-notes)

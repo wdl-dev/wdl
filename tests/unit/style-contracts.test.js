@@ -2887,19 +2887,32 @@ test("tenant worker egress stays public-only at the workerd boundary", () => {
   }
 });
 
-test("Valkey 9 is the local and Terraform baseline when HFE commands are used", () => {
-  const compose = withoutLineComments(readRepoFile("docker-compose.yml"));
+test("Compose, Kubernetes and Terraform provide Valkey 9.2 for queue acknowledgements", () => {
+  const [compose] = yamlDocuments("docker-compose.yml");
+  const deployment = yamlDocuments("deploy/kubernetes/base/valkey.yaml")
+    .map((document) => document.toJS())
+    .find((resource) => resource.kind === "Deployment");
   const valkeyTf = withoutLineComments(readRepoFile("terraform/modules/data/valkey.tf"));
-  const tail = withoutLineComments(readRepoFile("control/handlers/logs-tail.js"));
+  const image = "valkey/valkey:9.2-alpine";
 
+  assert.equal(compose.toJS().services.redis.image, image);
+  assert.equal(
+    deployment?.spec.template.spec.containers.find((/** @type {{ name: string }} */ container) =>
+      container.name === "valkey"
+    )?.image,
+    image
+  );
+  assert.match(valkeyTf, /engine_version = "9\.2"/);
+  assert.match(valkeyTf, /parameter_group_name = "default\.valkey9"/);
+});
+
+test("log-tail activation checks and renews hash fields atomically", () => {
+  const tail = withoutLineComments(readRepoFile("control/handlers/logs-tail.js"));
   assert.match(
     tail,
     /redis\.call\("HSETEX"/,
     "tail activation renews and admits active fields atomically with Valkey HSETEX"
   );
-  assert.match(compose, /image: valkey\/valkey:9\.1-alpine\b/);
-  assert.match(valkeyTf, /engine_version = "9\.1"/);
-  assert.match(valkeyTf, /parameter_group_name = "default\.valkey9"/);
 });
 
 test("log-tail activation hash key stays aligned across control and proxy", () => {
@@ -3672,34 +3685,11 @@ test("source maps cover the runtime injection registry's embedded source owners"
   }
 });
 
-test("binding-scoped host Fetchers receive caller disconnect signals", () => {
-  for (const file of [
-    "runtime/config-user.capnp",
-    "runtime/config-system.capnp",
-  ]) {
-    const source = readRepoFile(file);
-    assert.match(
-      source,
-      /compatibilityFlags = \[[^\]]*"enable_request_signal"[^\]]*\]/,
-      file
-    );
-  }
-  const doRuntime = readRepoFile("do-runtime/config.capnp");
-  for (const worker of ["doRuntimeWorker", "doRuntimeEvictableWorker"]) {
-    const block = doRuntime.match(
-      new RegExp(`const ${worker}[^=]*= \\(([\\s\\S]*?)\\n\\);`)
-    )?.[1] ?? "";
-    assert.match(block, /compatibilityFlags = \[[^\]]*"enable_request_signal"[^\]]*\]/, worker);
-  }
-});
-
-test("Service RPC forwarding hosts accept redirect-error Requests", () => {
-  // Request RPC deserialization uses the receiver's compatibility flags, even
-  // when that receiver is only the platform's forwarding hop.
+test("static hosts preserve long deadlines and relay opted-in Service RPC values", () => {
   /** @type {Array<[string, string[]]>} */
   const hosts = [
     ["runtime/config-user.capnp", ["loaderWorker"]],
-    ["runtime/config-system.capnp", ["loaderWorker"]],
+    ["runtime/config-system.capnp", ["loaderWorker", "controlWorker"]],
     ["do-runtime/config.capnp", ["doRuntimeWorker", "doRuntimeEvictableWorker"]],
   ];
   for (const [file, workers] of hosts) {
@@ -3710,7 +3700,12 @@ test("Service RPC forwarding hosts accept redirect-error Requests", () => {
       const flagsSource = block.match(/compatibilityFlags\s*=\s*(\[[^\]]*\])/u)?.[1];
       assert.ok(flagsSource, `${file}: ${worker} flags`);
       const flags = JSON.parse(flagsSource);
-      assert.ok(flags.includes("fetch_redirect_error"), `${file}: ${worker}`);
+      assert.ok(flags.includes("no_nodejs_global_timers"), `${file}: ${worker} needs web timers`);
+      if (worker === "controlWorker") continue;
+      // Binding hosts observe disconnects and act as both RPC receivers and senders.
+      for (const flag of ["enable_request_signal", "fetch_redirect_error", "enable_abortsignal_rpc"]) {
+        assert.ok(flags.includes(flag), `${file}: ${worker} needs ${flag}`);
+      }
     }
   }
 });

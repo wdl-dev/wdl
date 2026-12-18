@@ -34,9 +34,19 @@ WDL 通常不保证 workerd 降级。作为 best-effort 参考，目标 binary �
 
 `ctx.mapVirtualHost(fetcher, port)` 无需 experimental flag 即可使用。它将已持有的 native Fetcher 映射为供 socket client 使用的虚拟 host 和 port，不会授予新的网络可达性，也不会把 JavaScript binding facade 变成 TCP backend。
 
-启用完整 Node process surface 后，`process.version` 和 `process.versions.node` 默认报告 Node `22.23.4`。Non-experimental 的 `nodejs_process_version_24` opt-in 改为报告 `24.22.2`，对应 negative flag 为 `no_nodejs_process_version_24`。它的默认启用日期是 `2026-11-24`。这些只是 compatibility identifier，不代表单独的 Node runtime，也不保证完整 Node 24 API。WDL static worker 保持原有 Node compatibility 设置。被识别的 `node:net` read/write failure 提供 Node 风格的 `code`、`errno` 和 `syscall` 字段；未被识别的 failure 保留原平台错误。公开的 `cloudflare:sockets` error surface 不变。
+启用完整 Node process surface 后，`process.version` 和 `process.versions.node` 默认报告 Node `22.23.4`。Non-experimental 的 `nodejs_process_version_24` opt-in 改为报告 `24.22.2`，对应 negative flag 为 `no_nodejs_process_version_24`。它的默认启用日期是 `2026-11-24`。这些只是 compatibility identifier，不代表单独的 Node runtime，也不保证完整 Node 24 API。`node:crypto` 提供 `randomUUIDv7()`，`node:url.URLPattern` 与全局 `URLPattern` 是同一个构造器。被识别的 `node:net` read/write failure 提供 Node 风格的 `code`、`errno` 和 `syscall` 字段；未被识别的 failure 保留原平台错误。公开的 `cloudflare:sockets` error surface 不变。
+
+Node 全局 timer 会把超过 `2^31 - 1` 毫秒的延迟缩短到 1 毫秒。Control 和 user、system、DO 静态宿主使用 Web timer，避免平台长时限提前到期。加载的 Worker 保留自己的 timer 设置。
+
+以下三个 Node 开关的默认生效日期均晚于 bundled workerd 支持的最大日期：
+
+- `node_events_args_standard`（2027-01-12）按 Node 错误类型校验 emitter 和 listener 数量限制参数。
+- `zlib_string_utf8_standard`（2027-01-19）将一次性压缩函数及 `crc32()` 输入字符串中的孤立代理项替换为 U+FFFD。
+- `node_assert_loose_equality`（2027-01-26）让 `node:assert` 使用宽松比较，不改变 `node:assert/strict`。
 
 Node 文件系统调用中，向 `truncate` 或 `ftruncate` 传入负整数长度会把文件截断到零字节。这与文件读写的 position 参数传 `-1` 不同，后者表示使用并推进当前偏移量。
+
+按路径调用的 `readFile` 和 `writeFile` 遵守打开文件时的 flag：`readFile` 使用 `w+` 可能截断文件，`writeFile` 使用 `r+` 要求文件已存在且会保留未覆盖的尾部。对于既没有长度头也没有传输编码头的请求体，`node:http` 服务端适配器会在 `IncomingMessage` 中标为 chunked。
 
 Node stdio 在首次访问时使用上游 TypeScript 实现初始化，并在多次 write 之间缓冲不完整的行。WDL 不增加 eager initialization 或独立 stdio 实现；部署后的 Node probe 覆盖正常初始化和后续 request 复用。
 
@@ -46,7 +56,7 @@ Node stdio 在首次访问时使用上游 TypeScript 实现初始化，并在多
 
 发布配置显式设置 `tracing = ()`，阻止环境变量自动开启原生导出。注入的非法 telemetry 配置仍可能阻止启动，详见 [telemetry 环境变量合同](modules/infra.zh.md#可观测性)。
 
-`spec_compliant_dispatch_exceptions` 是 non-experimental flag，允许在较早的合法 compatibility date 下显式 opt-in。它阻止 listener exception 从 `dispatchEvent()` 传播给 caller，并允许后续 listener 继续执行。它在 worker compatibility date 不早于 `2026-09-15` 且未显式禁用时默认启用，不会随日历日期自动切换。Bundled workerd 的最大日期为 `2026-12-24`，以锁定 tag 的 `maximum-compatibility-date.txt` 为准。Control 仍拒绝晚于当前 UTC 日期的值。WDL static worker 使用 `2026-04-24`，未显式启用该 flag。
+`spec_compliant_dispatch_exceptions` 是 non-experimental flag，允许在较早的合法 compatibility date 下显式 opt-in。它阻止 listener exception 从 `dispatchEvent()` 传播给 caller，并允许后续 listener 继续执行。它在 worker compatibility date 不早于 `2026-09-15` 且未显式禁用时默认启用，不会随日历日期自动切换。Bundled workerd 的最大日期为 `2026-12-30`，以锁定 tag 的 `maximum-compatibility-date.txt` 为准。Control 仍拒绝晚于当前 UTC 日期的值。WDL static worker 使用 `2026-04-24`，未显式启用该 flag。
 
 Incoming `Request.signal` 从 compatibility date `2026-11-17` 起默认启用，除非设置 `disable_request_signal`；更早日期需要 `enable_request_signal`。这不保证断线信号贯穿所有 proxy 或 wrapper。虽然上游也在该日期默认启用 `new_module_registry`，WDL 会为每个 loaded Worker 显式加入 `legacy_module_registry`，而不修改持久化 metadata。User-runtime、system-runtime 和 do-runtime 共用这一策略，因为注入的 main wrapper 无法保持 tenant `import.meta.main`。显式 `new_module_registry` 仍会被拒绝；其他按日期启用的行为不受影响。
 
@@ -54,9 +64,9 @@ Incoming `Request.signal` 从 compatibility date `2026-11-17` 起默认启用，
 
 WDL 拒绝实验性 `import_defer` flag。TypeScript 应在上传前编译；已失效的 `typescript_strip_types` 仍标为实验性，也会被拒绝。
 
-原生不超过 32 位的整数转换通常先截断小数再检查范围。`Blob.slice()` 改用 WebIDL clamp 语义，对小数舍入并钳制越界值；stream length 校验不变。`Blob` 和 `File` 支持对 string part 使用 `endings: "native"`。WDL 不另加整数转换或 Blob 实现。
+原生不超过 32 位的整数转换通常先截断小数再检查范围。`Blob.slice()` 改用 WebIDL clamp 语义，对小数舍入并钳制越界值；stream length 校验不变。`Blob` 和 `File` 支持对 string part 使用 `endings: "native"`。显式启用 `blob_string_parts_usvstring`（`2027-01-26` 起默认启用）后，孤立代理项会被替换为 U+FFFD，不再保留其 WTF-8 字节，字节数不变。
 
-原生 `structuredClone()` 接受可迭代的 transfer 列表；如果其中包含非对象元素，会在转移任何 buffer 前抛出 `TypeError`。
+原生 `structuredClone()` 接受可迭代的 transfer 列表；如果其中包含非对象元素，会在转移任何 buffer 前抛出 `TypeError`。`DOMException` 和 `QuotaExceededError` 是原生错误。跨 runtime 版本持久化前，请参阅 [DO 存储升级说明](modules/durable-objects.zh.md#部署--rollout-注意事项)。
 
 `auto_grpc_convert` 是 non-experimental flag，可以作为 compatibility metadata 使用，但不会为 WDL 增加 Cloudflare edge gRPC conversion service。
 
@@ -95,6 +105,8 @@ Compatibility flag 是架构工具，不是统一禁止的 surface。WDL 按代�
 Bundled workerd 允许 `Fetcher` 和 Durable Object class stub 在不启用 experimental flag 的情况下作为 opaque JSRPC 参数传递。WDL 把持有这种 stub 视为 capability delegation：接收方可以按 stub 内由 host 写入的 caller properties 调用目标，但不能改写这些 properties，也不能取出隐藏的平台 backend capability。该委托可以在内存中保留。当前设计下，WDL 会在 deploy 和 retained-state load 时拒绝 `allow_irrevocable_stub_storage`，static host worker 也不会启用它，因为 tenant-visible persistent-stub surface 宽于 WDL 当前 binding contract。这是上述策略下的 scoped capability decision，不是反对平台 worker 使用 compatibility flag 的 blanket rule。
 
 已经连接的 `cloudflare:sockets` socket 也可以通过 service-binding JSRPC 传递。这会委托现有连接及其 readable/writable stream，但不会授予接收方任意建立新连接的权限；创建连接时仍受创建方的 outbound 限制。特权 worker 不得向不可信代码委托私网连接。
+
+`enable_abortsignal_rpc`（`2027-01-12` 起默认启用）允许发送端通过 Service RPC 传递 `AbortSignal`，既能直接传递，也能放在 `Request` 等值中。未启用时，序列化显式信号会抛出 `DataCloneError`。接收端可观察取消及其原因，但需自行停止工作。这与 dispose RPC promise 相互独立，也不会扩展 WDL 自定义 DO RPC 可传递的值类型。
 
 `rpc_dispose_cancels_call` 是允许使用的 non-experimental opt-in，date default 为 `2027-01-12`。启用后 dispose 进行中的 native RPC promise 会让 caller 收到 `AbortError`，但不会回滚写入或停止已经运行的 Durable Object method。WDL 自定义 DO/D1/R2/Workflow promise facade 不暴露 native disposer；取消 service-binding call 也不保证取消其 host forwarder 发出的每个下游调用。
 

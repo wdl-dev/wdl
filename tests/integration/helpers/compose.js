@@ -72,9 +72,13 @@ export function runProbeNodeAsync(script, { env = {}, input = "", evalScript = f
   });
 }
 
-/** @param {string} service @param {string[]} args @param {{ includeStderr?: boolean }} [opts] */
-export function composeExec(service, args, opts = {}) {
-  return sh(["docker", "compose", "exec", "-T", service, ...args], opts);
+/**
+ * @param {string} service
+ * @param {string[]} args
+ * @param {{ env?: Record<string, string | number | boolean>, includeStderr?: boolean }} [opts]
+ */
+export function composeExec(service, args, { env = {}, includeStderr = false } = {}) {
+  return sh(["docker", "compose", "exec", "-T", ...composeEnvArgs(env), service, ...args], { includeStderr });
 }
 
 /** @param {string} service @param {string[]} args */

@@ -16,6 +16,8 @@ D1 和 DO 不设置此延迟：它们的 supervisor 负责 drain、lease handoff
 
 ## 镜像升级
 
+先将队列数据端点升级到 Valkey 9.2，再替换 Scheduler。使用内置 `redis` Deployment 时，先更新其镜像，在目标 namespace 等待 `kubectl rollout status deployment/redis` 成功，并保留已有 PVC。一次性 apply 所有工作负载不能保证更新顺序。
+
 在应用 overlay 前，将 `wdl-workerd` 和 `wdl-rust` 都固定到目标版本的不可变 tag 或 digest。使用 `:latest` 时，重新 apply 未变的 Pod 模板不会触发 rollout。[`imagePullPolicy: Always`](https://kubernetes.io/docs/concepts/containers/images/#image-pull-policy) 只在容器启动时检查镜像。
 
 如果保留 `:latest`，对 Pod 模板未变的 WDL 工作负载逐个执行 `kubectl rollout restart`，包括 Gateway、User、System、Scheduler、Workflows 的 Deployment 和 D1、DO 的 StatefulSet。保留 Scheduler 的 `Recreate` 策略，并遵循 [cron 切换指引](../../docs/modules/queues-cron.zh.md#部署--rollout-注意事项)。用 `kubectl rollout status` 等待各工作负载完成更新，再核对 `status.containerStatuses` 和 `status.initContainerStatuses` 中实际运行的镜像 digest。

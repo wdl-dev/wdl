@@ -81,6 +81,8 @@ AI client source 只由三个 base module owner 嵌入：`runtime/config-user.ca
 
 ## Redis / Storage 合同
 
+Compose、Kubernetes 和 Terraform 的基线均为 Valkey 9.2。保持单分片、非 Cluster 模式，先升级[队列数据端点](queues-cron.zh.md#部署--rollout-注意事项)，再启动 Scheduler。引擎升级不改变 Redis key 布局。
+
 Logical DB 切分：
 
 - Control endpoint 的 DB 0：control-plane metadata。
@@ -109,6 +111,7 @@ Stateful storage：
 - 七个 Terraform service family 都提供 desired-count 输入，包括默认值为 `1` 的 `system_runtime_desired_count`。全停机维护可将所有 count 设为 `0`；operator 仍须清退旧 task、确认目标 revision 已收敛，再按 release 要求的顺序恢复容量。
 - 只将 system-runtime 设为零也会停止 Control/Auth 与 `__system__` Worker execution，因此 admin API、deploy 和发往系统 Worker 的 dispatch 不可用。其他 runtime pool 仍可能继续服务已有 tenant workload；这不等于全平台停机。
 - 除了 Fargate task memory limit，D1 和 DO 的 workerd container 还会设置显式 container memory hard limit。DO 还会给本地 redis-proxy sidecar 保留内存。
+- 保持 `WORKERD_ISOLATE_MEMORY_MB` 未设置。`workerd serve` 会在启动时校验该变量（0 至 3584 MiB），`workerd test` 不会。WDL 的静态 Worker 和 loader binding 均未配置 `limits.memoryMb`，因此该变量会同时影响宿主和加载的 Worker。正值可能导致 workerd 在内存压力下重启 isolate 或卸载 Worker，不能充当进程内存硬上限。
 - do-runtime 的 `DO_PREVENT_EVICTION` 默认是 `true`，会让 host actor resident，避免当前 workerd 的 actor eviction 中断在途 hibernatable WebSocket 操作。显式 `false` 会为已经验证的 workload 启用 eviction；它不能替代 container memory hard limit。
 - 所有 Terraform Fargate service 都使用 start-before-stop rolling replacement：`maximum_percent = 200`、`minimum_healthy_percent = 100`。Wire-compatible D1/DO release 可以安全重叠 router task，由 owner lease、generation fence 和 supervisor drain 控制状态交接；wire transition 无法安全重叠时，以 release Changelog 的额外 gate 覆盖该默认策略。Scheduler 的 cron claim 按 slot 隔离，不能对同一 cron 的不同时间投影去重。
 - D1/DO 和 scheduler 继续关闭 Availability Zone rebalancing，避免 ECS 在显式 deployment 之外主动迁移 owner 或 control loop；该设置不会串行化显式 rolling deployment。
@@ -127,6 +130,7 @@ Stateful storage：
 - Gateway、user-runtime、system-runtime、d1-runtime、do-runtime、scheduler、workflows 和 redis-proxy 按配置暴露 Prometheus metrics；各服务 endpoint path 不完全一致，详见 `log-tail-observability.zh.md`。
 - Terraform 默认启用 ECS Container Insights enhanced observability。这属于 AWS 基础设施遥测，提供 cluster、service、task 和 container 级健康与资源指标；它和 WDL 自身的 Prometheus metrics、bounded-label logging contract 是两层东西。
 - Terraform 默认项之外的 CloudWatch/EFK log ingestion 由部署配置决定。
+- Valkey 9.2 的 [`HOTKEYS GET`](https://valkey.io/commands/hotkeys-get/) 按单个节点上各 key 的估算 QPS 排名，不反映内存占用。默认关闭跟踪（`hotkeys-top-k = 0`），在 ElastiCache 上启用需要自定义参数组。查看单个 key 的内存占用请使用 `MEMORY USAGE`，不要把原始 key 名放进指标标签。
 
 生产和本地 workerd 配置均显式设置 `tracing = ()`，关闭原生 OTLP 导出及其环境变量 fallback；租户日志仍经过 WDL 的结构化日志与授权 tail 管道。自动 OpenTelemetry instrumentation 应排除 WDL workerd container，不要向它们注入 exporter 配置。
 
@@ -153,6 +157,8 @@ Kubernetes 将 User/System 的 Redis 代理作为可重启 init sidecar 运行�
 需要版本专属顺序或 gate 时，才在该版本 CHANGELOG 中列出具体 service；合同没有变化的 service 不会因此获得固定 rollout 顺序。
 
 常规 workerd bump 允许滚动期间短暂混部。相关 runtime 全部收敛前，使用新版 API、flag 或 compatibility date 的 bundle 可能在旧实例上失败；版本收敛本身不会重放此前失败的请求。需要避免这一风险时，operator 可以选择 reader-first、暂停受影响写入或维护窗口。Protocol 或 storage format 变化仍遵循上述流程及版本专属 gate。
+
+DO 存储中异常值的序列化格式变化，见 [DO 升级说明](durable-objects.zh.md#部署--rollout-注意事项)。
 
 Internal auth 轮换采用双读单写，但它不是 rolling-safe 协议：caller 始终只发送 `WDL_INTERNAL_AUTH_TOKEN`，receiver 接受当前值和可选 previous 值。应在维护窗口内轮换，或先暂停 scheduler/workflows traffic。把旧值配置为 `WDL_INTERNAL_AUTH_PREVIOUS_TOKEN`、新值配置为 `WDL_INTERNAL_AUTH_TOKEN`，一起重启/滚动所有 private service；确认全量收敛后，再清空 `WDL_INTERNAL_AUTH_PREVIOUS_TOKEN` 并第二次滚动。
 

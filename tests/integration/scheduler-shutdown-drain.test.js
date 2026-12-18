@@ -1,6 +1,6 @@
 // Per-stream queue dispatch tasks must participate in scheduler shutdown
 // drain. Without it SIGTERM aborts the spawn mid-batch, leaving the message
-// XREADGROUP'd into PEL but never XACK+XDEL'd. PEL recovery via XAUTOCLAIM
+// in the PEL without acknowledging it. PEL recovery via XAUTOCLAIM
 // still works, but a clean shutdown should leave no half-acked work.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -111,7 +111,7 @@ test("scheduler: SIGTERM mid-dispatch drains in-flight queue handler before exit
     assert.equal(
       xlenAfter,
       0,
-      `main stream must be empty after graceful drain (XACK+XDEL ran), got XLEN=${xlenAfter}`
+      `main stream must be empty after graceful drain, got XLEN=${xlenAfter}`
     );
   } finally {
     // Must restore even if asserts threw — otherwise queues/crons/s3-cleanup

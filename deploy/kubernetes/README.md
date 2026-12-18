@@ -40,6 +40,11 @@ and child-process termination.
 
 ## Upgrading Images
 
+Upgrade the queue data endpoint to Valkey 9.2 before replacing Scheduler.
+For the bundled `redis` Deployment, roll out its new image first and wait for
+`kubectl rollout status deployment/redis` in the target namespace. Keep the existing
+PVC. Applying all workloads together does not order their rollouts.
+
 Pin both `wdl-workerd` and `wdl-rust` to the target release's immutable tags or
 digests in the overlay before applying it. With `:latest`, reapplying an unchanged
 Pod template does not trigger a rollout. [`imagePullPolicy: Always`][pull-policy]

@@ -590,54 +590,29 @@ export async function handleScheduledDispatch({ request, stub, scope, env, ctx, 
     event: "worker_scheduled",
     fields: scheduledTailFields(scheduled),
   });
+  let failure;
   try {
-    // Handler failures must surface as 200 outcome:"error" so cron dispatch
-    // never looks transient and triggers retry semantics Cloudflare forbids.
-    // service_binding_extra_handlers may return outcome:"exception" instead
-    // of throwing, so keep both branches aligned.
     const entry = stub.getEntrypoint();
     if (typeof entry.scheduled !== "function") {
       throw new Error("worker does not expose scheduled()");
     }
-    const scheduledResult = await entry.scheduled(scheduled);
-    const scheduledRecord = scheduledResult && typeof scheduledResult === "object"
-      ? /** @type {Record<string, unknown>} */ (scheduledResult)
-      : {};
-    if (scheduledRecord.outcome === "exception") {
-      const message = typeof scheduledRecord.error === "string"
-        ? scheduledRecord.error
-        : "scheduled handler threw";
-      scope.markError(message);
-      const durationMs = tail.finish({
-        outcome: "error",
-        error: message,
-      });
-      return scope.respond(jsonResponse(200, {
-        outcome: "error",
-        error: message,
-        duration_ms: durationMs,
-      }));
+    // workerd can resolve with a failed event outcome instead of throwing.
+    const { outcome, error } = /** @type {{ outcome: string, error?: string }} */ (
+      await entry.scheduled(scheduled)
+    );
+    if (outcome === "ok") {
+      const durationMs = tail.finish({ outcome: "ok" });
+      return scope.respond(jsonResponse(200, { outcome: "ok", duration_ms: durationMs }));
     }
-    const durationMs = tail.finish({
-      outcome: "ok",
-    });
-    return scope.respond(jsonResponse(200, {
-      outcome: "ok",
-      duration_ms: durationMs,
-    }));
+    failure = error ?? (outcome === "exception" ? "scheduled handler threw" : `scheduled handler failed: ${outcome}`);
   } catch (err) {
-    scope.markError(err);
-    const message = errorMessage(err);
-    const durationMs = tail.finish({
-      outcome: "error",
-      error: message,
-    });
-    return scope.respond(jsonResponse(200, {
-      outcome: "error",
-      error: message,
-      duration_ms: durationMs,
-    }));
+    failure = err;
   }
+  // Never turn a failed cron event into a transient HTTP error that invites retries.
+  scope.markError(failure);
+  const message = errorMessage(failure);
+  const durationMs = tail.finish({ outcome: "error", error: message });
+  return scope.respond(jsonResponse(200, { outcome: "error", error: message, duration_ms: durationMs }));
 }
 
 /** @param {WorkerDispatchArgs} args */

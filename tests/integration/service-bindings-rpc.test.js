@@ -34,15 +34,28 @@ export class Admin extends WorkerEntrypoint {
 export default class extends WorkerEntrypoint {
   async add(a, b) { return a + b; }
   async echo(payload) { return payload; }
+  async observeAbort(signal, ready) {
+    const before = { aborted: signal.aborted, noReason: signal.reason === undefined };
+    const aborted = Promise.withResolvers();
+    const timer = setTimeout(() => aborted.reject(new Error("abort not delivered")), 5000);
+    signal.addEventListener("abort", () => aborted.resolve(signal.reason), { once: true });
+    try {
+      const [reason] = await Promise.all([aborted.promise, ready()]);
+      return { before, aborted: signal.aborted, reason, sameReason: reason === signal.reason };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
   roundTripRequest(request) {
     return { request, received: {
       url: request.url, method: request.method, redirect: request.redirect,
-      marker: request.headers.get("x-probe"),
+      marker: request.headers.get("x-probe"), reason: request.signal.reason,
     } };
   }
   createErrorRequest() {
     return new Request("https://request.test/created", {
       method: "POST", redirect: "error", body: "from-target",
+      signal: AbortSignal.abort("target-abort"),
     });
   }
   async repeatCallback(callback) { return [await callback(), await callback()]; }
@@ -90,17 +103,23 @@ export default class extends WorkerEntrypoint {
 }
 `;
 
+const REQUEST_RPC_COMPAT = {
+  compatibilityDate: "2026-04-24",
+  compatibilityFlags: ["fetch_redirect_error", "enable_abortsignal_rpc"],
+};
+
 const REQUEST_RPC_CALLER = `
 import { DurableObject } from "cloudflare:workers";
 async function describe(request) {
   return {
     url: request.url, method: request.method, redirect: request.redirect,
-    marker: request.headers.get("x-probe"), body: await request.text(),
+    marker: request.headers.get("x-probe"), body: await request.text(), reason: request.signal.reason,
   };
 }
 async function probe(env) {
   const request = new Request("https://request.test/argument", {
     method: "POST", redirect: "error", headers: { "x-probe": "argument" }, body: "from-caller",
+    signal: AbortSignal.abort("caller-abort"),
   });
   const result = await env.T.roundTripRequest(request);
   const returned = await describe(result.request);
@@ -115,13 +134,17 @@ export default { fetch(request, env) {
 } };
 `;
 
+const REQUEST_RPC_ARGUMENT = {
+  url: "https://request.test/argument", method: "POST", redirect: "error",
+  marker: "argument", reason: "caller-abort",
+};
 const REQUEST_RPC_EXPECTED = {
-  received: { url: "https://request.test/argument", method: "POST", redirect: "error", marker: "argument" },
-  returned: {
-    url: "https://request.test/argument", method: "POST", redirect: "error",
-    marker: "argument", body: "from-caller",
+  received: REQUEST_RPC_ARGUMENT,
+  returned: { ...REQUEST_RPC_ARGUMENT, body: "from-caller" },
+  created: {
+    url: "https://request.test/created", method: "POST", redirect: "error",
+    marker: null, body: "from-target", reason: "target-abort",
   },
-  created: { url: "https://request.test/created", method: "POST", redirect: "error", marker: null, body: "from-target" },
 };
 
 const DEFAULT_EXPORTS = (/** @type {string[]} */ allowedCallers) => [
@@ -146,15 +169,39 @@ test("arbitrary-method RPC: env.X.myMethod(args) dispatches with structured args
   assert.deepEqual(body.b, { nested: { list: [1, 2, 3] }, s: "hi" });
 });
 
-test("redirect-error Requests round-trip through user and DO Service RPC hosts", async () => {
+test("Service RPC forwards live AbortSignals only when the sender opts in", async () => {
+  const ns = uniqueNs("sbsignal");
+  await deployAndPromote(ns, "target", { code: MULTI_ENTRY_TARGET });
+  for (const enabled of [false, true]) {
+    const name = enabled ? "enabled" : "legacy";
+    await deployAndPromote(ns, name, {
+      code: workerFetchCallerSource(`
+        const controller = new AbortController();
+        try {
+          const observed = await env.T.observeAbort(controller.signal, () => controller.abort({ id: 11 }));
+          return Response.json(observed);
+        } catch (err) {
+          return Response.json({ error: err.name });
+        }
+      `),
+      compatibilityDate: "2026-04-24",
+      compatibilityFlags: enabled ? ["enable_abortsignal_rpc"] : [],
+      bindings: { T: { type: "service", service: "target" } },
+    });
+    assert.deepEqual(await readIntegrationJson(await gatewayFetch(ns, `/${name}/`), 200), enabled ? {
+      before: { aborted: false, noReason: true }, aborted: true, reason: { id: 11 }, sameReason: true,
+    } : { error: "DataCloneError" }, name);
+  }
+});
+
+test("redirect-error Requests with signals round-trip through user and DO Service RPC hosts", async () => {
   const ns = uniqueNs("sbrequest");
-  const compatibility = { compatibilityDate: "2026-04-24", compatibilityFlags: ["fetch_redirect_error"] };
-  await deployAndPromote(ns, "target", { code: MULTI_ENTRY_TARGET, ...compatibility });
+  await deployAndPromote(ns, "target", { code: MULTI_ENTRY_TARGET, ...REQUEST_RPC_COMPAT });
   for (const object of [false, true]) {
     const name = object ? "object" : "caller";
     await deployAndPromote(ns, name, {
       code: REQUEST_RPC_CALLER,
-      ...compatibility,
+      ...REQUEST_RPC_COMPAT,
       bindings: {
         T: { type: "service", service: "target" },
         ...(object ? { PROBE: { type: "do", className: "RequestProbe" } } : {}),
@@ -176,16 +223,15 @@ test("redirect-error Requests round-trip through user and DO Service RPC hosts",
   });
 });
 
-test("redirect-error Requests round-trip through the system Service RPC host", async () => {
+test("redirect-error Requests with signals round-trip through the system Service RPC host", async () => {
   const suffix = uniqueNs("sbrequestsys");
   const host = `${suffix}.test`;
   const target = `target-${suffix}`;
   const caller = `caller-${suffix}`;
-  const compatibility = { compatibilityDate: "2026-04-24", compatibilityFlags: ["fetch_redirect_error"] };
   assertStatus(await adminPost("/ns/__system__/hosts", { hosts: [host] }), 200);
-  await deployAndPromote("__system__", target, { code: MULTI_ENTRY_TARGET, ...compatibility });
+  await deployAndPromote("__system__", target, { code: MULTI_ENTRY_TARGET, ...REQUEST_RPC_COMPAT });
   await deployAndPromote("__system__", caller, {
-    code: REQUEST_RPC_CALLER, ...compatibility, routes: [`${host}/*`],
+    code: REQUEST_RPC_CALLER, ...REQUEST_RPC_COMPAT, routes: [`${host}/*`],
     bindings: { T: { type: "service", service: target } },
   });
   assert.deepEqual(await readIntegrationJson(await hostFetch(host, "/probe"), 200), REQUEST_RPC_EXPECTED);

@@ -186,11 +186,15 @@ const doRuntimeBindings :List(Workerd.Worker.Binding) = [
   (name = "LOG_LEVEL", fromEnvironment = "LOG_LEVEL"),
 ];
 
-# Both host variants forward opted-in Request values through Service RPC.
+# Both host variants forward opted-in Requests and AbortSignals through Service RPC.
+# Web timers keep long lease checks from overflowing to a 1 ms Node timer.
 const doRuntimeWorker :Workerd.Worker = (
   modules = .doRuntimeModules,
   compatibilityDate = "2026-04-24",
-  compatibilityFlags = ["nodejs_compat", "enable_request_signal", "fetch_redirect_error"],
+  compatibilityFlags = [
+    "nodejs_compat", "no_nodejs_global_timers", "enable_request_signal",
+    "fetch_redirect_error", "enable_abortsignal_rpc"
+  ],
   globalOutbound = "internal-network",
   # The do-runtime host actor owns many user DO facets behind one stable
   # storage shard. Keep it resident so short idle gaps do not force workerd to
@@ -205,7 +209,10 @@ const doRuntimeWorker :Workerd.Worker = (
 const doRuntimeEvictableWorker :Workerd.Worker = (
   modules = .doRuntimeModules,
   compatibilityDate = "2026-04-24",
-  compatibilityFlags = ["nodejs_compat", "enable_request_signal", "fetch_redirect_error"],
+  compatibilityFlags = [
+    "nodejs_compat", "no_nodejs_global_timers", "enable_request_signal",
+    "fetch_redirect_error", "enable_abortsignal_rpc"
+  ],
   globalOutbound = "internal-network",
   durableObjectNamespaces = [
     (className = "WdlDoHostActor", uniqueKey = "wdl-do-host-v1", enableSql = true),

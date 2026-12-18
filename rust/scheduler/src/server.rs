@@ -4,6 +4,7 @@ use std::sync::Arc;
 use axum::response::Response;
 use axum::routing::get;
 use axum::{Json, Router};
+use redis::streams::XAckDelStatusCode;
 use serde_json::{Value as JsonValue, json};
 use wdl_rust_common::env::optional_env;
 use wdl_rust_common::health::healthcheck_http_200;
@@ -11,6 +12,7 @@ use wdl_rust_common::metrics::prometheus_response;
 use wdl_rust_common::redis_conn::redis_client_from_url;
 use wdl_rust_common::shutdown::shutdown_signal;
 
+use crate::queue::{queue_ack_command, queue_stream_key};
 use crate::{
     AppState, DispatchSemaphores, LogLevel, Metrics, QueueState, Redis, SERVICE, ShutdownState,
     config_from_env, error_fields, log, random_hex_64, run_startup_reconciliation,
@@ -41,10 +43,24 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let data_redis_configured = optional_env("DATA_REDIS_URL").is_some();
     let redis_client = redis_client_from_url(&config.redis_url)?;
     let data_redis_client = redis_client_from_url(&config.data_redis_url)?;
-    let (conn, data_conn) = tokio::try_join!(
+    let (conn, mut data_conn) = tokio::try_join!(
         redis_client.get_connection_manager(),
         data_redis_client.get_connection_manager(),
     )?;
+    // XADD cannot create ID 0-0. Probe the actual command and ACL without
+    // creating a stream or acknowledging a real delivery.
+    let probe = queue_stream_key("__system__", "scheduler-probe");
+    let [status]: [XAckDelStatusCode; 1] = queue_ack_command(&probe, &["0-0"])
+        .query_async(&mut data_conn)
+        .await
+        .map_err(|err| {
+            format!(
+                "Scheduler requires XACKDEL on '{probe}' (queue data endpoint, Valkey 9.2+): {err}"
+            )
+        })?;
+    if status != XAckDelStatusCode::IdNotFound {
+        return Err(format!("unexpected queue XACKDEL probe response for '{probe}'").into());
+    }
     let state = AppState {
         redis: Redis::new(conn),
         data_redis: Redis::new(data_conn),

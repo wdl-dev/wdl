@@ -14,7 +14,7 @@ import {
 } from "./helpers/index.js";
 import { readRepositoryModuleSource } from "../helpers/load-shared-module.js";
 import { serviceInternalPostLarge } from "./helpers/internal-http.js";
-import { redisXLen } from "./helpers/redis.js";
+import { redisCommandCalls, redisXLen } from "./helpers/redis.js";
 import {
   BATCH_SIZE_RECORDER,
   BLOCKING_BATCH_RECORDER,
@@ -93,6 +93,7 @@ test("producer byte boundaries reject complete batches before Redis mutation", a
 
 test("maxBatchSize caps runtime dispatch size for multi-message producer sends", async () => {
   const ns = uniqueNs("qcap");
+  const stream = queueStreamKey(ns, "cap");
   const consumerVersion = await deployConsumer(ns, BATCH_SIZE_RECORDER, [
     { queue: "cap", maxBatchSize: 2, maxBatchTimeoutMs: 2000, maxRetries: 3 },
   ]);
@@ -101,15 +102,16 @@ test("maxBatchSize caps runtime dispatch size for multi-message producer sends",
 
   // sendBatch of 5 lands as 5 XADDs in one request; scheduler must still
   // preserve the declared consumer batch cap.
+  const ackCalls = redisCommandCalls("xackdel");
   const sendRes = sendQueueMessage(ns, "producer", producerVersion, ["m1", "m2", "m3", "m4", "m5"]);
   assertStatus(sendRes, 200, "batch cap producer send");
 
   const consumerWorkerId = gatewayWorkerId(ns, "consumer", consumerVersion);
-  await waitUntil("all 5 messages delivered", async () => {
+  await waitUntil("all 5 messages delivered and acknowledged", async () => {
     const res = runtimeInternalPost("/", { "x-worker-id": consumerWorkerId }, "");
     if (res.status !== 200) return false;
     const snap = responseJson(res);
-    return snap.total === 5;
+    return snap.total === 5 && redisXLen(stream, { db: 1 }) === 0;
   }, { timeoutMs: 30_000, intervalMs: 500 });
 
   const finalRes = runtimeInternalPost("/", { "x-worker-id": consumerWorkerId }, "");
@@ -122,6 +124,8 @@ test("maxBatchSize caps runtime dispatch size for multi-message producer sends",
     snapshot.sizes.length >= 3,
     `5 messages at batch cap 2 must dispatch in ≥3 calls, got ${snapshot.sizes.length}: ${JSON.stringify(snapshot.sizes)}`
   );
+  assert.equal(queuePendingCount(stream), 0);
+  assert.equal(redisCommandCalls("xackdel") - ackCalls, snapshot.sizes.length, "one XACKDEL per batch");
 });
 
 test("a larger consumer batch cap is not reduced by an idle small-cap stream", async () => {

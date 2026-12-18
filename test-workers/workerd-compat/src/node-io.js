@@ -24,8 +24,11 @@ async function fileHandleProbe() {
   const directory = await mkdtempDisposable("/tmp/wdl-handle-");
   const path = directory.path + "/file";
   let contents;
+  let updated;
+  let missingUpdate;
   let size;
   try {
+    missingUpdate = await errorCode(() => writeFile(path, "x", { flag: "r+" }));
     const handle = await open(path, "w+");
     try {
       await writeFile(handle, "ab");
@@ -34,18 +37,21 @@ async function fileHandleProbe() {
     } finally {
       await handle.close();
     }
-    const reader = await open(path, "r+");
+    const editor = await open(path, "r+");
     try {
-      contents = await readFile(reader, "utf8");
-      await reader.truncate(-1);
-      size = (await reader.stat()).size;
+      contents = await readFile(editor, "utf8");
+      await writeFile(path, "01", { flag: "r+" });
+      await editor.write("58", 1, "hex");
+      updated = await readFile(path, "utf8");
+      await editor.truncate(-1);
+      size = (await editor.stat()).size;
     } finally {
-      await reader.close();
+      await editor.close();
     }
   } finally {
     await directory[Symbol.asyncDispose]();
   }
-  return { contents, size, removed: !fs.existsSync(directory.path) };
+  return { contents, updated, missingUpdate, size, removed: !fs.existsSync(directory.path) };
 }
 
 async function filesystemProbe() {
@@ -330,7 +336,8 @@ function networkProbe(request) {
 
 const server = createServer(async (request, response) => {
   if (request.url === "/http/reject") throw new Error("expected async Node HTTP listener failure");
-  if (request.url === "/http/echo") {
+  if (request.url === "/http/echo" || request.url === "/http/no-length") {
+    response.setHeader("x-probe-framing", request.headers["transfer-encoding"] ?? "missing");
     await pipeline(request, response);
     return;
   }
@@ -350,6 +357,10 @@ const nodeHandler = httpServerHandler(server);
 export default {
   async fetch(request, env, ctx) {
     const path = new URL(request.url).pathname;
+    if (path === "/http/no-length") {
+      const unframed = new Request(request.url, { method: "POST", body: "unframed" });
+      return nodeHandler.fetch(unframed, env, ctx);
+    }
     if (path.startsWith("/http/")) return await nodeHandler.fetch(request, env, ctx);
     if (path.startsWith("/network/")) return Response.json(await networkProbe(request));
     if (path === "/fs") return Response.json(await filesystemProbe());

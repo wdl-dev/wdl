@@ -381,12 +381,18 @@ test("bundled workerd web APIs preserve bytes, event delivery and timing details
   /** @type {Array<[string, unknown]>} */
   const cases = [
     ["bytes", {
+      encoded: { read: 3, written: 7 }, bytes: [1, 97, 226, 130, 172, 239, 191, 189, 1],
       brotli: "web-brotli-round-trip", blobEndings: "a\nb\n\r", fileEndings: "a\r\nb",
       invalidMime: "", invalidGet: "TypeError", originalBody: "retained",
     }],
     ["events", { captureCalls: 1, channelValue: { value: 42 }, events: ["first", ""] }],
     ["websocket", { messages: [[1, 0, 255], "A\u20ac"], buffered: 7, handlers: true }],
-    ["clone", { sourceLength: 0, clone: [1, 0, 255], invalidTransfer: "TypeError" }],
+    ["clone", {
+      sourceLength: 0, clone: [1, 0, 255], invalidTransfer: "TypeError",
+      error: [true, "AbortError", "stop", 20, "custom"],
+      limit: [true, "QuotaExceededError", 80, 100],
+      sameReason: true,
+    }],
     ["timing", { detail: { values: [1] }, duration: 12, timeOrigin: 0 }],
   ];
   for (const [path, expected] of cases) {
@@ -480,7 +486,7 @@ test("bundled workerd response constructors enforce native defaults without flag
   });
 });
 
-test("bundled workerd Node keys report bytes and createRequire preserves process identity", async () => {
+test("bundled workerd exposes native Node key sizes, UUIDv7, process and URLPattern", async () => {
   const ns = uniqueNs("workerd-node-native-apis");
   await deployAndPromote(ns, "probe", {
     code: WORKERD_NATIVE_API_WORKER,
@@ -492,7 +498,32 @@ test("bundled workerd Node keys report bytes and createRequire preserves process
     aesKeyBytes: 16,
     processMatchesImport: true,
     bareProcessMatchesPrefixed: true,
+    urlPatternMatchesGlobal: true,
+    uuidV7: true,
   });
+});
+
+test("bundled workerd gates Blob/File and zlib encoding, events validation and loose assertions", async () => {
+  const ns = uniqueNs("workerd-compat-flags");
+  for (const enabled of [false, true]) {
+    const name = enabled ? "enabled" : "legacy";
+    const flags = enabled ? [
+      "blob_string_parts_usvstring", "zlib_string_utf8_standard",
+      "node_events_args_standard", "node_assert_loose_equality",
+    ] : [];
+    await deployAndPromote(ns, name, {
+      code: WORKERD_NATIVE_API_WORKER,
+      compatibilityDate: "2026-04-24",
+      compatibilityFlags: ["nodejs_compat", ...flags],
+    });
+    const bytes = enabled ? [239, 191, 189] : [237, 160, 128];
+    const res = await gatewayFetch(ns, `/${name}/compatibility`);
+    assert.deepEqual(await readIntegrationJson(res, 200), {
+      blob: bytes, file: bytes, crcMatchesUtf8: enabled,
+      listenerCount: enabled ? "ERR_INVALID_ARG_TYPE" : 0,
+      equal: enabled ? "ok" : "ERR_ASSERTION", strict: "ERR_ASSERTION",
+    }, name);
+  }
 });
 
 test("bundled workerd tenant runtime defaults and execution context APIs", async () => {
@@ -904,7 +935,9 @@ test("bundled workerd Node filesystem respects views, creation flags and replace
   const ns = uniqueNs("workerd-fs");
   await deployAndPromote(ns, "probe", { code: WORKERD_NODE_IO_WORKER, compatibilityDate: "2026-09-15" });
   const result = await readIntegrationJson(await gatewayFetch(ns, "/probe/fs"), 200);
-  assert.deepEqual(result.fileHandle, { contents: "abcdef", size: 0, removed: true });
+  assert.deepEqual(result.fileHandle, {
+    contents: "abcdef", updated: "0Xcdef", missingUpdate: "ENOENT", size: 0, removed: true,
+  });
   assert.deepEqual(result.views, ["sync", "callback", "promise"].map((mode) => ({
     mode, input: "ABC", output: "...BC...", stored: "BC23456789",
     readBounds: mode === "callback" ? "ERR_INVALID_ARG_VALUE" : "ERR_OUT_OF_RANGE",
@@ -979,6 +1012,10 @@ test("bundled workerd Node HTTP handler preserves bodies and terminates failed r
   const echoed = await gatewayFetch(ns, "/probe/http/echo", { method: "POST", body });
   assert.equal(echoed.status, 200);
   assert.deepEqual(Buffer.from(await echoed.arrayBuffer()), body);
+  const unframed = await gatewayFetch(ns, "/probe/http/no-length");
+  assert.equal(unframed.status, 200);
+  assert.equal(unframed.headers["x-probe-framing"], "chunked");
+  assert.equal(await unframed.text(), "unframed");
   const buffered = await gatewayFetch(ns, "/probe/http/buffer");
   assert.equal(buffered.status, 200);
   assert.equal(await buffered.text(), "beforeafter");

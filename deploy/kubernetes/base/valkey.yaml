@@ -37,7 +37,7 @@ spec:
     spec:
       containers:
         - name: valkey
-          image: valkey/valkey:9.1-alpine
+          image: valkey/valkey:9.2-alpine
           imagePullPolicy: IfNotPresent
           ports:
             - name: redis

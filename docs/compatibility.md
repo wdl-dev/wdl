@@ -52,14 +52,32 @@ With the full Node process surface enabled, `process.version` and
 `nodejs_process_version_24` opt-in reports `24.22.2`; its negative flag is
 `no_nodejs_process_version_24`. Its date default is `2026-11-24`.
 These are compatibility identifiers, not a separate Node runtime or a guarantee
-of complete Node 24 APIs. WDL's static workers keep their Node compatibility settings.
+of complete Node 24 APIs. `node:crypto` provides `randomUUIDv7()`, and
+`node:url.URLPattern` is the global `URLPattern` constructor.
 Recognized `node:net` read/write failures expose Node-style `code`, `errno`, and
 `syscall` fields; unrecognized failures retain the platform error. The public
 `cloudflare:sockets` error surface is unchanged.
 
+Node global timers reduce delays above `2^31 - 1` ms to 1 ms. WDL uses web timers
+for Control and the static user, system and DO hosts so long platform deadlines
+do not expire early. Loaded Workers keep their own timer settings.
+
+Three Node options have defaults beyond the bundled maximum compatibility date:
+
+- `node_events_args_standard` (2027-01-12) validates emitter and listener-limit
+  arguments using Node error types.
+- `zlib_string_utf8_standard` (2027-01-19) replaces lone surrogates with U+FFFD in
+  string inputs to one-shot compression functions and `crc32()`.
+- `node_assert_loose_equality` (2027-01-26) enables loose comparisons in
+  `node:assert` without changing `node:assert/strict`.
+
 For Node filesystem calls, a negative integer length passed to `truncate` or
 `ftruncate` truncates the file to zero bytes. This is distinct from a position
 of `-1` on a file read or write, which uses and advances the current offset.
+Path-based `readFile` and `writeFile` honor the open flag: `readFile` with `w+`
+can truncate a file, while `writeFile` with `r+` requires an existing file and
+preserves its unwritten suffix. The `node:http` server adapter describes a body
+without length or transfer-encoding headers as chunked to `IncomingMessage`.
 
 Node stdio initializes on first access using the upstream TypeScript implementation.
 It buffers partial lines across writes; WDL does not add eager initialization or a
@@ -81,7 +99,7 @@ export. Invalid injected telemetry settings can still prevent startup; see the
 opt-in at an earlier valid compatibility date. It keeps listener exceptions from
 escaping `dispatchEvent()` and allows later listeners to run. Its default is tied to
 a worker compatibility date of `2026-09-15` or later unless explicitly disabled, not
-the calendar date. The bundled workerd maximum is `2026-12-24`, as specified by
+the calendar date. The bundled workerd maximum is `2026-12-30`, as specified by
 the pinned tag's `maximum-compatibility-date.txt`. Control also rejects dates later
 than the current UTC date. WDL's static workers use `2026-04-24` without this opt-in.
 
@@ -101,10 +119,14 @@ the obsolete `typescript_strip_types` flag remains experimental and is also reje
 Native integer conversions up to 32 bits generally truncate fractions before range
 checks. `Blob.slice()` instead uses WebIDL clamp semantics, including rounding
 fractions and clamping out-of-range values; stream length validation is unchanged.
-`Blob` and `File` support `endings: "native"` for string parts. WDL does not add a
-separate coercion or Blob implementation.
+`Blob` and `File` support `endings: "native"` for string parts. With the opt-in
+`blob_string_parts_usvstring` (default from `2027-01-26`), lone surrogates become
+U+FFFD instead of retaining their WTF-8 bytes. The byte count is unchanged.
 The native `structuredClone()` accepts iterable transfer lists and rejects non-object
 entries with `TypeError` before transferring any buffers.
+`DOMException` and `QuotaExceededError` are native errors. See the
+[DO storage rollout notes](modules/durable-objects.md#deployment--rollout-notes)
+before persisting them across runtime versions.
 
 `auto_grpc_convert` is non-experimental and accepted as compatibility metadata. It
 does not add Cloudflare's edge gRPC conversion service to WDL.
@@ -228,6 +250,12 @@ JSRPC. This delegates the existing connection, including its readable and writab
 streams; it does not grant the receiver authority to open arbitrary new connections.
 The creator's outbound restrictions still apply when establishing the connection.
 Privileged workers must not delegate private connections to untrusted code.
+
+`enable_abortsignal_rpc` (default from `2027-01-12`) lets a sender pass an
+`AbortSignal` over Service RPC, directly or in a value such as a `Request`.
+Without it, serializing an explicit signal throws `DataCloneError`. The receiver
+can observe cancellation and its reason; it must stop the work itself. This is
+separate from promise disposal and does not extend the custom DO RPC value format.
 
 `rpc_dispose_cancels_call` is an accepted non-experimental opt-in, with a date
 default of `2027-01-12`. Disposing an in-flight native RPC promise then rejects

@@ -82,6 +82,8 @@ Service binding 在 caller deploy 时冻结。Control 解析 target namespace、
 
 Service RPC 按每个接收方的 compatibility flags 反序列化 `Request`。Static user/system/do-runtime 宿主启用 `fetch_redirect_error`，以原样转发 `redirect: "error"` 参数和返回值。每个租户接收方都需要独立地通过 flag 或 compatibility date 启用该行为（`2026-12-22` 起默认启用，除非显式关闭）。既有 `follow` 和 `manual` Request 行为不变。
 
+这些宿主也启用 `enable_abortsignal_rpc`，以便双向重新序列化信号。每个显式发送信号的租户都要自行启用该 flag，包括在返回值中发送信号的目标 Worker。持有接收到的信号不会延长任一端的请求生命周期。序列化入站 fetch 的 `Request` 时，默认忽略请求自带的信号，除非发送端还启用了 `request_signal_passthrough`。
+
 Cross-namespace service binding 要求 target 为被绑定的 entrypoint 声明 `[[exports]]` entry；default export 也要声明 `entrypoint = "default"`。该 entry 的 `allowed_callers` 控制 cross-namespace 访问；`["*"]` 对所有 namespace 开放，空数组则关闭 cross-namespace caller。没有 `[[exports]]` 的 target 只向 same-namespace caller 暴露 default entrypoint。Same-namespace caller 绕过 ACL，但 target 一旦声明 `[[exports]]`，仍受 strict entrypoint visibility 约束。ACL 变化是 deploy-time，不是 call-time；既有 caller 会保持 pin，直到 redeploy。
 
 Service binding 和 platform binding 将 `scheduled`、`queue` 保留给经过鉴权的内部派发。宿主在加载目标之前就会以 `TypeError` 拒绝这两个 RPC 方法，即使调用方与目标位于同一 namespace 或绑定的是具名 entrypoint 也不例外。

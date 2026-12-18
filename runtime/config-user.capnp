@@ -133,10 +133,14 @@ const loaderWorker :Workerd.Worker = (
   compatibilityDate = "2026-04-24",
   # service_binding_extra_handlers exposes stub.queue()/scheduled() on
   # Fetcher stubs returned by workerLoader.get(). enable_request_signal lets
-  # binding-scoped host readers observe caller disconnects. fetch_redirect_error
-  # lets the forwarding host deserialize opted-in Request arguments/results.
+  # binding-scoped host readers observe caller disconnects. Service RPC must
+  # deserialize redirect-error Requests and reserialize explicit AbortSignals.
+  # Use web timers for host deadlines beyond Node's signed 32-bit delay limit.
   # These host flags do not change loaded workers' compatibility settings.
-  compatibilityFlags = ["nodejs_compat", "service_binding_extra_handlers", "enable_request_signal", "fetch_redirect_error"],
+  compatibilityFlags = [
+    "nodejs_compat", "no_nodejs_global_timers", "service_binding_extra_handlers",
+    "enable_request_signal", "fetch_redirect_error", "enable_abortsignal_rpc"
+  ],
   globalOutbound = "internal-network",
   bindings = [
     (name = "SERVICE_NAME", text = "user-runtime"),
