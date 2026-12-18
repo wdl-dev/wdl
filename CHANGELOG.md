@@ -2,11 +2,14 @@
 
 ## Unreleased
 
-- Updated workerd and Workers types to `1.20261216.1` and `5.20261216.1`. Maximum compatibility date: `2026-12-30` (future UTC dates still rejected). Includes upstream facet teardown fixes and native `QuotaExceededError` support.
-- Service RPC forwards explicit `AbortSignal` values for senders using `enable_abortsignal_rpc`. Scheduled events report all non-success outcomes as errors without retrying.
-- **DO upgrade:** Wait for all `do-runtime` readers to upgrade before persisting `QuotaExceededError` or relying on custom `DOMException` properties in `ctx.storage`.
-- Raised the Compose, Kubernetes and ElastiCache baseline to Valkey 9.2. Upgrade the queue data endpoint before Scheduler. Scheduler checks for `XACKDEL` at startup and uses it to acknowledge and delete a batch in one command. No key migration is required.
+## wdl.20261216.1 - 2026-12-18
+
+- Updated workerd and Workers types to `1.20261216.1` and `5.20261216.1`, including facet teardown fixes and native `QuotaExceededError` support. Maximum compatibility date: `2026-12-30` (future UTC dates still rejected).
+- Service RPC forwards explicit `AbortSignal` values when the sender enables `enable_abortsignal_rpc`. Control and runtime hosts use web timers to preserve deadlines beyond Node's 32-bit delay limit.
+- Scheduler acknowledges and deletes completed queue messages with one `XACKDEL` per batch. Cron reports all non-`ok` outcomes as failures without retrying.
 - Refreshed Node and Rust dependencies, including Croner `11.2.0` in Control and `5.1.0` in Scheduler, redis-rs `1.8.5` and OXC Parser `0.163.0`.
+- **Valkey upgrade:** Upgrade the queue data endpoint to Valkey 9.2 before rolling Scheduler. Allow `XACKDEL` on queue streams and the startup probe key `queue:__system__:scheduler-probe:s`. No key migration is required.
+- **DO upgrade:** Wait for all `do-runtime` readers to upgrade before persisting `QuotaExceededError` or relying on custom `DOMException` properties in `ctx.storage`.
 
 ## wdl.20261210.1 - 2026-12-15
 
