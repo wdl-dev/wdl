@@ -275,7 +275,7 @@ WDL 使用分开的验证和 release workflow：
 
 `.github/workflows/ci.yml` 只在 trusted push event 运行 integration 套件。`integration` job `needs` `node`、`rust`、`rust-supply-chain` 和 `ci-hygiene` job，因此 lint、typecheck、unit、Rust、dependency 或 hygiene 检查失败时不会浪费 Build Cloud 额度，也不会启动整套 stack。npm audit gate 检查本仓 lock 里的依赖；已发布 CLI 只在 integration job 里全局安装，不进入本仓 package lock。
 
-该 job 完全串行运行（`WDL_INTEGRATION_SHARDS=1`）：一次只起一套 Docker Compose stack，这样约十二个容器的 stack 不会翻倍叠加、压垮两核的 hosted runner。因此 wall time 接近所有文件时长之和，而非分片 pool 的 wall time。
+CI 在同一台 runner 上并行运行两个 slot（`WDL_INTEGRATION_SHARDS=2`）。每个 slot 使用独立的 Docker Compose 项目和宿主机端口，每次从共享的慢文件优先队列中取一个测试文件执行。整个 job 的 75 分钟超时包含镜像准备、测试和清理。本地运行仍默认使用四个 slot。
 
 镜像构建 offload 给 Docker Build Cloud。`docker/setup-buildx-action` 创建一个 `driver: cloud` builder，workflow 把 `docker compose build gateway workflows` 指向它，于是 `wdl-workerd:dev` 与 `wdl-rust:dev` 会在云端构建、共享 cargo/layer 缓存，并把镜像 load 回 runner；hosted runner 不在本地编译 Rust。Docker Hub credentials 存在临时 `DOCKER_CONFIG` 中，并在 image prep 后删除。随后 integration runner 设置 `WDL_INTEGRATION_SKIP_PREPARE=1`，因此 CLI tests 会在 Docker credentials 已经被丢弃后运行。
 

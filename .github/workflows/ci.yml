@@ -152,13 +152,13 @@ jobs:
       - uses: raven-actions/actionlint@205b530c5d9fa8f44ae9ed59f341a0db994aa6f8 # v2.1.2
 
   integration:
-    name: Integration (serial)
+    name: Integration (2 shards)
     runs-on: ubuntu-latest
     needs: [node, rust, rust-supply-chain, ci-hygiene]
     # Integration uses Docker Hub / Build Cloud credentials, so it only runs on
     # trusted main-branch pushes.
     if: ${{ github.event_name == 'push' }}
-    timeout-minutes: 60
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v6
         with:
@@ -219,7 +219,7 @@ jobs:
       - name: Run integration tests
         env:
           WDL_INTEGRATION_SKIP_PREPARE: "1"
-          WDL_INTEGRATION_SHARDS: "1"
+          WDL_INTEGRATION_SHARDS: "2"
           WDL_TEARDOWN_INTEGRATION_STACK_ON_FAILURE: "1"
         run: npm run test:integration
 

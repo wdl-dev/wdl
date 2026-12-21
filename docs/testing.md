@@ -527,10 +527,10 @@ gate runs against this repository's locked dependency tree; the published CLI is
 installed globally only in the integration job and does not enter this package
 lock.
 
-The job runs fully serial (`WDL_INTEGRATION_SHARDS=1`): one Docker Compose stack
-at a time, so a roughly twelve-container stack never doubles up and exhausts a
-two-core hosted runner. Wall time is therefore close to the sum of all file
-durations rather than the sharded pool's wall time.
+CI runs two parallel slots on one runner (`WDL_INTEGRATION_SHARDS=2`). Each slot
+uses its own Docker Compose project and host ports, taking one file at a time
+from the shared slow-first queue. The 75-minute job timeout includes image
+preparation, tests and teardown. Local runs still default to four slots.
 
 Image builds are offloaded to Docker Build Cloud. `docker/setup-buildx-action`
 creates a `driver: cloud` builder, and the workflow points
