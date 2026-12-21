@@ -223,11 +223,6 @@ Stateful storage:
 - In addition to the Fargate task memory limit, D1 and DO workerd containers set
   explicit container memory hard limits. DO also reserves memory for its local
   redis-proxy sidecar.
-- Leave `WORKERD_ISOLATE_MEMORY_MB` unset. Unlike `workerd test`, `workerd serve`
-  validates it at startup (0 to 3584 MiB). WDL does not set `limits.memoryMb` on
-  static Workers or loader bindings, so this variable affects both hosts and
-  loaded Workers. A positive value can cause workerd to restart an isolate or
-  unload a Worker under memory pressure. It is not a hard process memory limit.
 - do-runtime defaults `DO_PREVENT_EVICTION` to `true`, keeping host actors resident so
   current workerd actor eviction cannot interrupt in-flight hibernatable WebSocket
   operations. Explicit `false` enables eviction for validated workloads but is not a
@@ -241,6 +236,31 @@ Stateful storage:
 - D1/DO and scheduler keep Availability Zone rebalancing disabled so ECS does not
   initiate unrelated owner or control-loop relocation. This setting does not serialize
   an explicit deployment.
+
+### User Worker Memory
+
+The optional limit applies to each dynamic isolate in `user-runtime`. The default
+`0` leaves V8 in control. To trial 256 MiB, change **only** the user pool:
+
+- Compose: run `npm run compile:workerd:local` after upgrading, then
+  `USER_RUNTIME_ISOLATE_MEMORY_MB=256 docker compose up -d user-runtime`.
+  The `./dist` bind mount hides the image's compiled configs, so updating the
+  image alone does not protect the static Workers.
+- Terraform ECS: set `user_runtime_isolate_memory_mb = 256`.
+- Kubernetes: override `WORKERD_ISOLATE_MEMORY_MB` with `"256"` on the
+  `user-runtime` container, never in the shared ConfigMap.
+
+Use whole MiB from 0 to 3584. Recreate or roll the user pool after changes; set
+the value back to `0` to disable it. Upgrade the image before enabling a limit.
+`workerd serve` validates the process variable at startup and fills missing
+`limits` blocks, including `workerLoader.limits`. The static loader host, tail
+Worker and local AI fixture explicitly set `memoryMb = 0`; only the tenant loader
+inherits the value. Older images lack these exclusions. Leave the native variable
+unset on other services. `workerd test` does not exercise this setting.
+
+This is not an RSS limit or a reservation. Size the container for all resident
+isolates and host overhead. Monitor process RSS, native memory warnings, cold loads
+and invocation failures. See [Runtime behavior](runtime.md#isolate-memory-limits).
 
 ## Security Boundaries
 

@@ -19,13 +19,9 @@ are:
 - `runtime/dispatch.js` and `runtime/dispatch/*`: fetch/scheduled/queue/workflow
   dispatch helpers.
 
-Workers are loaded by immutable id `<ns>:<worker>:<version>`. Promotion selects an
-existing version; a dispatch cold-loads it only when that id is absent from the local
-loader cache. Re-promoting or rolling back to a cached version need not create a fresh
-isolate.
-`runtime/load.js` also owns the shared `workerLoader.get()` wrapper: every cache miss is
-recorded for later eviction, while only active-version dispatch paths request sibling
-eviction. Service bindings load their pinned version without evicting siblings.
+Runtime loads Workers by immutable id `<ns>:<worker>:<version>`. Promotion selects
+an existing version. A cache hit after promotion or rollback reuses the isolate
+without evicting other versions.
 
 The two runtime pools use the same image and source but different capnp configs:
 
@@ -413,12 +409,43 @@ for rejecting incompatible upstream flag combinations during cold load.
 
 ## Ownership / Concurrency / Failure Semantics
 
-- workerLoader cache has no LRU. Runtime injects `__WdlAbort__` into every loaded worker
-  and evicts sibling historical versions on active-version cold loads.
-- Service-binding cold loads record loaded versions but do not evict siblings, because a
-  service binding may intentionally target a frozen historical version.
-- Internal active-version scheduled/queue dispatches opt into sibling eviction; frozen
-  workflow dispatches do not.
+- The loader has no LRU. Cold loads for Gateway fetch, scheduled and queue events
+  trigger best-effort eviction of other versions of the same Worker. Pinned Service
+  Binding calls and frozen Workflow runs do not trigger eviction.
+- Runtime validates Cron and Queue events, decodes Queue messages and rejects
+  already-expired Workflow runs before looking up the Worker. Rejected requests
+  therefore do not start a cold load or evict siblings.
+- workerd may unload a registered Worker without notifying Runtime. On a cold load,
+  an HTTP disconnect or an early return after lookup but before dispatch, Runtime
+  holds the request context until the reserved `__WdlAbort__.ready()` RPC settles.
+  A rejected fetch also triggers this probe, even if the tenant handler threw on
+  a cache hit. Successful HTTP cache hits need no probe. Cleanup probes also
+  survive caller disconnects.
+- Service RPC has no disconnect signal. For an already registered Worker, Runtime
+  holds the context immediately but defers the probe for 25 ms. A successful call
+  before then cancels the timer and releases the hold immediately. A native cache
+  miss or a rejected call starts the probe early. Each lookup needs at most one
+  probe. The timer is not a call timeout: expiry triggers the probe without
+  releasing the hold or replaying the call. Forced context termination can still
+  interrupt cleanup or startup.
+- If workerd has already unloaded the target, Runtime logs `evict_skipped` with
+  reason `factory_called` without loading tenant code again.
+- If the host cannot read or prepare a bundle, Runtime logs `loader_failed`. Default
+  Service Binding fetch and RPC calls report `Worker bundle could not be loaded`;
+  named Service Binding calls retain workerd's missing-entrypoint error. A call
+  blocked on unconfirmed cleanup reports `Worker load cleanup is still pending`.
+  A later call can reload the same version. Runtime does not replay the failed
+  call. Tenant module initialization follows workerd's startup semantics.
+- Cron and Queue report Worker lookup failures, unconfirmed cleanup and bundle
+  failures as an outer `outcome: "error"` with `error_code: "worker_load_failed"`.
+  Cron consumes the slot; Queue retries the batch. A failed lookup, unconfirmed
+  cleanup or a transient bundle read failure returns `503 workflow_backend_unavailable`
+  for a frozen Workflow run so Workflows can retry the same instance. The host
+  logs the original lookup error; responses and tail events omit its details.
+- Both Runtime pools enable `rpc_dispose_cancels_call` on the loader host. Only
+  the Workflow dispatch timer disposes the original pending `run()` RPC. This
+  best-effort cancellation leaves Worker startup, claim release and commit fences
+  intact. It does not change tenant compatibility flags or cancel other events.
 - Wrapper generation hides raw env from unwrapped entrypoints whenever privileged
   internal Fetchers are injected. Its host-wrapper runtime evaluates before tenant
   modules and captures the intrinsics used to decide handler or env wrapping, so tenant
@@ -441,12 +468,27 @@ for rejecting incompatible upstream flag combinations during cold load.
 - Internal scheduled, queue, and workflow dispatch routes use result envelopes for
   handler outcomes. A tenant handler error is represented as outcome state for the
   scheduler/workflow protocol, not as a generic platform transport error.
-- No route-cache invalidation protocol exists at runtime. `workerLoader` cache keys are
-  immutable worker ids; Gateway supplies the selected version without changing the
-  contents of an existing cache entry.
-- `runtime/tail-worker.js` is attached to every dynamic load through `workerCode.tails`.
+- Gateway supplies the selected version. Runtime has no route-cache invalidation
+  protocol. A replacement isolate's native cache name may have a suffix in workerd
+  diagnostics. It does not change routing, Redis keys, binding props or WDL worker ids.
+- `runtime/tail-worker.js` is attached to tenant loads through `workerCode.tails`.
   It always emits structured stdout; forwarding into `wdl tail` only happens after the
   shared tail forwarder sees an active subscription.
+
+### Isolate Memory Limits
+
+The [user pool limit](infra.md#user-worker-memory) is off by default. With it
+enabled, concurrent calls sharing the same immutable version's isolate share its
+budget. Other versions and replicas have separate budgets. The limit is not per
+request or namespace and does not apply to `system-runtime` or DO facets.
+
+workerd accounts for heap and external memory, including ArrayBuffers and Wasm.
+It may temporarily exceed the limit. If GC cannot reclaim enough, a native unload
+can fail **all** in-flight calls in that isolate, unlike sibling eviction. A fetch
+failure before headers returns `502 runtime_error`. A later request can cold-load
+the same version. WDL does not replay the failed request or undo side effects.
+Keep host admission budgets and container limits; a process can still run out of
+memory.
 
 ## Security Boundaries
 
@@ -513,7 +555,11 @@ advancing request clock; it remains one aggregate rather than a per-stage CPU pr
   Historical-version eviction injects `__WdlAbort__`, but `abortIsolate()` is
   available without that flag in the bundled workerd baseline. The current upstream
   implementation removes the loader cache identity while allowing outstanding calls to
-  drain; workerd upgrades must reverify that behavior.
+  drain. On workerd upgrades, reverify both eviction and in-flight call draining.
+  Run [runtime-eviction.test.js](../../tests/integration/runtime-eviction.test.js),
+  which runs the [cancellation probes](../../test-workers/workerd-compat/loader.capnp)
+  in the user-runtime container. Canceled HTTP and RPC calls must not prevent the
+  same version from loading again.
 - Bundled workerd returns `0` from `Date.now()`, zero-argument `new Date()`, and
   `performance.now()` outside an active request, including dynamic module evaluation.
   Generated wrappers pass through the request-owned `ExecutionContext`, so
@@ -523,7 +569,8 @@ advancing request clock; it remains one aggregate rather than a per-stage CPU pr
   tracing methods need no additional tracing flag, but their availability does not imply
   span export; `Span.spanContext()` returns ids generated for the current invocation,
   which are never exported. `ctx.abort()` terminates only the current stateless
-  invocation; it is unrelated to host-only `abortIsolate()` eviction.
+  invocation; it is unrelated to `abortIsolate()`, which a loaded worker can
+  also call to retire its own isolate.
 - At compatibility date `2026-08-04` or later, workerd enables both `nodejs_compat` and
   `nodejs_compat_v2` by default. A tenant that needs neither surface must specify both
   `no_nodejs_compat` and `no_nodejs_compat_v2`.
@@ -595,6 +642,7 @@ admission release paths, timers, or request-context cleanup.
 ## Tests That Protect This Module
 
 - `tests/unit/runtime-load.test.js`
+- `tests/unit/runtime-eviction.test.js`
 - `tests/unit/runtime-binding-surface.test.js`
 - `tests/unit/runtime-kv-binding.test.js`
 - `tests/unit/runtime-wrapper-generate.test.js`
@@ -609,6 +657,7 @@ admission release paths, timers, or request-context cleanup.
 - `tests/unit/runtime-r2-host.test.js`
 - `tests/unit/runtime-workflows-client.test.js`
 - `tests/integration/worker-modules.test.js`
+- `tests/integration/runtime-eviction.test.js`
 - `tests/integration/service-bindings.test.js`
 - `tests/integration/service-bindings-rpc.test.js`
 - `tests/integration/platform-bindings.test.js`
@@ -626,13 +675,13 @@ admission release paths, timers, or request-context cleanup.
 
 ## Known Constraints And Non-Goals
 
-- Runtime does not query Redis on every hot request to decide whether a version is
-  active.
-- Active-version cold-load eviction is asynchronous and is not coordinated with Gateway
-  cache invalidation. In the bundled workerd, `abortIsolate()` removes the historical
-  loader cache entry but does not abort outstanding calls. A request or WebSocket already
-  admitted to the previous immutable version can therefore drain and retain that isolate
-  until it finishes or the container recycles.
+- Eviction does not guarantee that the active version stays cached. Runtime does
+  not compare version numbers or recheck the active route in Redis. A cold load
+  of the previous version can start late or finish after the new version loads,
+  evicting the new version. This affects cache residency, not request routing.
+- Eviction is asynchronous. In the bundled workerd, `abortIsolate()` removes the
+  cache entry without aborting outstanding calls. An admitted request or WebSocket
+  can retain the isolate until it finishes or the container recycles.
 - During promotion's brief stale-route window, an ordinary request can still be admitted
   to the previous immutable version and complete there. Gateway WebSocket lifecycle
   snapshots reject a stale initial upgrade and do not reload an inactive pinned version

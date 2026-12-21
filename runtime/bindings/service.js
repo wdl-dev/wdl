@@ -77,8 +77,10 @@ export class ServiceBinding extends WorkerEntrypoint {
       event: "worker_fetch",
       fields: () => fetchTailFields(forwarded),
     });
+    let target;
     try {
-      const response = await targetStub(self, requestId)
+      target = await loadTarget(self, requestId, request.signal);
+      const response = await target.stub
         .getEntrypoint(targetEntrypoint ?? null, targetEntrypointOpts(self))
         .fetch(forwarded);
       tail.finish({
@@ -87,6 +89,7 @@ export class ServiceBinding extends WorkerEntrypoint {
       });
       return response;
     } catch (err) {
+      target?.keepStartupAlive();
       tail.finishError(err);
       throw err;
     }
@@ -120,8 +123,9 @@ function serviceBinding(binding) {
 /**
  * @param {ServiceBindingSelf} self
  * @param {string | null} requestId
+ * @param {AbortSignal} [signal]
  */
-function targetStub(self, requestId) {
+function loadTarget(self, requestId, signal) {
   const { targetNs, targetWorker, targetVersion } = self.ctx.props;
   const targetId = targetIdOf(self.ctx.props);
   // The pinned target version may not be active, so service-binding cold-loads
@@ -130,11 +134,12 @@ function targetStub(self, requestId) {
     requestId,
     env: self.env,
     ctx: self.ctx,
+    signal,
     ns: targetNs,
     worker: targetWorker,
     version: targetVersion,
     workerId: targetId,
-  }).stub;
+  });
 }
 
 /**
@@ -150,13 +155,14 @@ async function forwardRpc(self, method, args) {
   }
   const { targetEntrypoint } = self.ctx.props;
   const targetId = targetIdOf(self.ctx.props);
-  const entry = targetStub(self, null).getEntrypoint(
-    targetEntrypoint ?? null,
-    targetEntrypointOpts(self)
-  );
+  const { stub, rpcSucceeded, keepStartupAlive } = await loadTarget(self, null);
   try {
-    return await entry[method](...args);
+    const entry = stub.getEntrypoint(targetEntrypoint ?? null, targetEntrypointOpts(self));
+    const result = await entry[method](...args);
+    rpcSucceeded();
+    return result;
   } catch (err) {
+    keepStartupAlive();
     annotateServiceBindingError(err, targetEntrypoint, method, targetId);
     throw err;
   }

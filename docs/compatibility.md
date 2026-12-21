@@ -263,6 +263,8 @@ the caller with `AbortError`. It does not roll back writes or stop an already
 running Durable Object method. WDL's custom DO/D1/R2/Workflow promise facades do
 not expose a native disposer; cancellation of a service-binding call also does
 not promise cancellation of every downstream call made by its host forwarder.
+The Runtime host opts in separately to cancel pending Workflow `run()` calls
+on dispatch timeout. This does not opt tenant Workers in.
 
 Canceling an RPC-transferred readable stream before EOF notifies its source,
 including an idle source. Abandoning an unended native writable stream aborts its

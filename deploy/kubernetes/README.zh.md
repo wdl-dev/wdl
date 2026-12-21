@@ -38,6 +38,8 @@ base 和本地 overlay 使用发布镜像契约：workerd 服务拉取 `docker.i
 
 workerd 镜像使用 non-local/production-mesh 编译后配置（`gateway.bin`、`user-runtime.bin`、`system-runtime.bin`、`d1-runtime.bin`，DO 默认使用 resident `do-runtime.bin`）。设置 `DO_PREVENT_EVICTION=false` 时改用 `do-runtime-evictable.bin`。这些制品直接使用 Kubernetes Service DNS，因此这套栈不需要本地 Compose 的 Envoy sidecar。D1 没有 local config 变体。
 
+试用每个动态用户 Worker isolate 256 MiB 的限额时，先升级镜像，再在 overlay 的 `user-runtime` 容器 `env` 中把 `WORKERD_ISOLATE_MEMORY_MB` 设为 `"256"`。Base 默认为 `"0"`（关闭）。不要写入其他服务也会读取的 `wdl-config`。这个设置不能替代 Pod 的内存限制，详见[用户池内存合同](../../docs/modules/infra.zh.md#用户-worker-内存)。
+
 base 还会安装只限制 ingress 的 NetworkPolicy。Kubernetes ClusterIP Service 本身不是隔离边界：如果没有 NetworkPolicy，同 namespace 中的任意 Pod 通常都能访问 Valkey 和 runtime internal socket。因此 baseline 默认拒绝 ingress，并只打开预期 WDL 组件之间的端口。它暂时没有默认拒绝 egress，因为生产 overlay 必须自行决定 DNS、对象存储、托管 Valkey 和外部 admin access 如何访问。
 
 如果本地或 staging 集群只需要最小的云 metadata 防护、但暂时不做完整生产 egress allowlist，可以用 `overlays/local-metadata-guard/` 代替 `overlays/local/`，或用 `overlays/local-gateway-metadata-guard/` 代替 `overlays/local-gateway/`。这些 overlay 会为 WDL Pod 加一条 egress NetworkPolicy：允许普通 IPv4 出站，但排除常见 metadata endpoint `169.254.169.254/32` 和 `169.254.170.2/32`。这不是完整生产 egress 策略；生产 overlay 仍需要按具体云厂商决定 DNS、对象存储、托管 Valkey、admin endpoint 和 IPv6 metadata 的访问规则。

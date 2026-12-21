@@ -12,6 +12,7 @@ import {
   repositoryModuleDataUrl,
 } from "../helpers/load-shared-module.js";
 import { compileControlGraph } from "../helpers/load-control-lib.js";
+import { RUNTIME_STATE_URL } from "../helpers/load-runtime-state.js";
 import { makeRecordingFetch, withMockedFetch } from "../helpers/mock-fetch.js";
 import { OBSERVABILITY_NOOP_URL } from "../helpers/mocks/observability.js";
 import { sharedRedisStubUrl } from "../helpers/mocks/fake-redis.js";
@@ -81,16 +82,8 @@ const src = readRepositoryModuleSource("runtime/load.js", [
     "shared-worker-id": SHARED_WORKER_ID_URL,
     "shared-respond": SHARED_RESPOND_URL,
     "runtime-bindings-proxy": runtimeProxyBindingStubUrl(),
+    "runtime-state": RUNTIME_STATE_URL,
   }),
-  [
-    /import \{ evictSiblings, recordLoadedWorker \} from "runtime-state";/,
-    `const recordLoadedWorker = (workerId) => {
-       /** @type {any[]} */ (globalThis).__runtimeLoadRecordedWorkers.push(workerId);
-     };
-     const evictSiblings = async (options) => {
-       /** @type {any[]} */ (globalThis).__runtimeLoadEvictions.push(options);
-     };`
-  ],
   [
     /from "runtime-load-code-budget";/,
     'from "./load/code-budget.js";'
@@ -137,9 +130,6 @@ for (const name of ["env-build.js", "code-budget.js", "module-rewrite.js", "wrap
   );
 }
 after(() => removeTempDir(LOAD_TEST_DIR));
-
-/** @type {any} */ (globalThis).__runtimeLoadRecordedWorkers = [];
-/** @type {any} */ (globalThis).__runtimeLoadEvictions = [];
 
 const mod = await import(pathToFileURL(path.join(LOAD_TEST_RUNTIME_DIR, "load.js")).href);
 const codeBudgetMod = await import(pathToFileURL(path.join(LOAD_TEST_SUBMODULE_DIR, "code-budget.js")).href);
@@ -1307,9 +1297,18 @@ test("getLoadedWorkerStub records cache misses before scheduling active-version 
   const loaderCalls = [];
   /** @type {Promise<unknown>[]} */
   const backgroundTasks = [];
-  /** @type {any} */ (globalThis).__runtimeLoadRecordedWorkers.length = 0;
-  /** @type {any} */ (globalThis).__runtimeLoadEvictions.length = 0;
-  const stub = { getEntrypoint() {} };
+  const { recordLoadedWorker, siblingsFor, _resetLoadedWorkersForTest } = await import(RUNTIME_STATE_URL);
+  _resetLoadedWorkersForTest();
+  recordLoadedWorker("demo:app:v1");
+  let startupCalls = 0;
+  const stub = {
+    getEntrypoint() {
+      return {
+        async ready() { startupCalls++; },
+        async abort() { throw new Error("internal error; reference = eviction"); },
+      };
+    },
+  };
   const env = {
     REDIS_PROXY_URL: "http://redis-proxy.local",
     WDL_INTERNAL_AUTH_TOKEN: "test-internal-auth-token",
@@ -1343,7 +1342,7 @@ test("getLoadedWorkerStub records cache misses before scheduling active-version 
       headers: { "content-type": RUNTIME_LOAD_CONTENT_TYPE },
     }),
     async () => {
-      const loaded = getLoadedWorkerStub({
+      const loaded = await getLoadedWorkerStub({
         requestId: "rid-loader-wrapper",
         env,
         ctx,
@@ -1357,18 +1356,15 @@ test("getLoadedWorkerStub records cache misses before scheduling active-version 
       assert.equal(loaded.stub, stub);
       assert.equal(loaderCalls.length, 1);
       assert.equal(loaderCalls[0].id, "demo:app:v2");
-      assert.deepEqual(/** @type {any} */ (globalThis).__runtimeLoadRecordedWorkers, []);
+      assert.deepEqual(siblingsFor("demo:app:v3"), ["demo:app:v1"]);
 
       await loaderCalls[0].factory();
       await Promise.all(backgroundTasks);
 
-      assert.deepEqual(/** @type {any} */ (globalThis).__runtimeLoadRecordedWorkers, ["demo:app:v2"]);
-      assert.deepEqual(
-        /** @type {any} */ (globalThis).__runtimeLoadEvictions.map(
-          (/** @type {{ workerId: string }} */ entry) => entry.workerId
-        ),
-        ["demo:app:v2"]
-      );
+      assert.deepEqual(siblingsFor("demo:app:v3"), ["demo:app:v2"]);
+      assert.deepEqual(loaderCalls.map((call) => call.id), ["demo:app:v2", "demo:app:v1"]);
+      assert.equal(startupCalls, 1);
+      assert.equal(backgroundTasks.length, 2);
     }
   );
 });
@@ -1605,6 +1601,41 @@ test("createLoaderCallback rejects all proxy 3xx without reading the body or ret
     });
     assert.equal(calls, 1);
     assert.equal(cancelled, body !== null);
+  }
+});
+
+test("only proxy availability failures make a frozen bundle read retryable", async () => {
+  const { BundleReadError } = await import(RUNTIME_STATE_URL);
+  const load = createLoaderCallback({
+    requestId: "rid-load", ctx: makeCtx(), ns: "demo", worker: "app", version: "v1", workerId: "demo:app:v1",
+    env: { REDIS_PROXY_URL: "http://redis-proxy.local", WDL_INTERNAL_AUTH_TOKEN: "test-internal-auth-token" },
+  });
+  const headers = { "content-type": RUNTIME_LOAD_CONTENT_TYPE };
+  for (const { label, response, retryable } of [
+    { label: "proxy unavailable", response: () => new Response(null, { status: 503 }), retryable: true },
+    { label: "internal authentication", response: () => new Response(null, { status: 401 }), retryable: true },
+    { label: "transport", response: () => { throw new Error("offline"); }, retryable: true },
+    {
+      label: "body interrupted",
+      response: () => new Response(new ReadableStream({
+        start(controller) { controller.error(new Error("disconnected")); },
+      }), { headers }),
+      retryable: true,
+    },
+    { label: "bad request", response: () => new Response(null, { status: 400 }), retryable: false },
+    { label: "malformed envelope", response: () => new Response("invalid", { headers }), retryable: false },
+    {
+      label: "missing bundle",
+      response: () => new Response(encodeRuntimeLoadPayload({ bundle: {} }), { headers }),
+      retryable: false,
+    },
+  ]) {
+    await withMockedFetch(async () => response(), async () => {
+      await assert.rejects(load(), (err) => {
+        assert.equal(err instanceof BundleReadError, retryable, label);
+        return true;
+      });
+    });
   }
 });
 
@@ -2235,9 +2266,7 @@ test("wrapWorkerCodeForHostBindings: workers without host facades get only the a
 
   wrapWorkerCodeForHostBindings(workerCode, { bindings: { KV: { type: "kv", id: "cache" } } });
 
-  // Eviction shim is unconditional — the entire point is that workerd's
-  // workerLoader cache never evicts on its own, so every loaded worker
-  // must expose the abort entrypoint.
+  // Sibling eviction needs the reserved entrypoint even without host facades.
   assert.equal(workerCode.mainModule, "_wdl-wrapper.js");
   assert.equal(/** @type {any} */ (workerCode.modules)["worker.js"], "export default {};");
   assert.match(/** @type {any} */ (workerCode.modules)["_wdl-wrapper.js"], /class __WdlAbort__/);

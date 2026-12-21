@@ -66,6 +66,7 @@ push PR 前仍建议先跑定向 local integration：
 | Gateway/admin routing 或 auth | `tests/integration/gateway.test.js`、`tests/integration/auth-worker.test.js`，或覆盖该 control route 的 integration 文件 |
 | Deploy、promote、delete、lifecycle 或 S3 cleanup | 覆盖该路径的 deploy/delete/control lifecycle integration 文件 |
 | Runtime binding metadata 或 facade 行为 | 对应 binding 的 focused integration 文件，加 runtime/load 单测 |
+| 动态 Worker 加载、驱逐或 isolate 内存限额 | `tests/unit/runtime-eviction.test.js` 和 `tests/integration/runtime-eviction.test.js`；后者验证调用方取消、Redis 代理恢复、固定版本调用和回滚，并在独立的 user-runtime 容器里通过 `workerd serve` 验证按需启用的 256 MiB 限额 |
 | AI binding、provider resolution、streaming 或 WebSocket | `tests/integration/ai-binding.test.js`、AI host/client 单测，以及 `cargo test --locked -p redis-proxy ai::` |
 | D1 或 DO owner/state 行为 | focused D1/DO integration 文件；ownership 变化时包含 multi-runtime profile 测试 |
 | DO actor residency 或 workerd eviction 行为 | `tests/integration/durable-objects-eviction.test.js`；该测试会验证默认 `true` 与显式 `false` 的选择，测试 eviction 与多 runtime owner 往返，然后恢复 resident 默认值 |
@@ -122,6 +123,8 @@ Web probe 覆盖 Blob 转换和换行处理、Brotli、event capture、MessageCh
 原生探针还覆盖宿主长时限。默认与 opt-in 部署对比 Blob/File 和 zlib 的孤立代理项编码、Node events 参数校验和宽松断言。Web 探针也验证原生异常克隆、TextEncoder 在指定视图内写入，以及已取消信号的等待行为。
 
 Request RPC 往返验证 user、system 和 DO 转发宿主保留显式信号。实时取消用例等接收端注册监听器后才发送取消；dispose 测试使用显式 release gate 保持目标未完成，不依赖时序窗口。
+
+`runtime-eviction.test.js` 运行的 loader fixture 会阻塞一次 Workflow 冷加载，直到 Runtime 返回 503 且原生 `run()` RPC 以 `AbortError` 拒绝，再验证重试复用这次加载，并且是第一次实际执行的调用。
 
 HTTP-to-RPC pipe probe 通过 TCP 读取运行中 user-runtime 的 `/_healthz`，检查完整传输与单次 close，包括 `preventClose` 路径。Integration runner 同时检查捕获的 native diagnostics：重复 stream `end()` 可能只记录内部错误，即使断言与进程退出状态都成功。
 

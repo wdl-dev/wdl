@@ -64,6 +64,8 @@ module "compute" {
   spot_weight                  = var.spot_weight
   od_weight                    = var.od_weight
 
+  user_runtime_isolate_memory_mb = var.user_runtime_isolate_memory_mb
+
   log_level          = var.log_level
   log_retention_days = var.log_retention_days
   assets_cdn_base    = module.data.assets_cdn_base

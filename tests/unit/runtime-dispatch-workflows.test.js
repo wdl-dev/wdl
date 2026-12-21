@@ -12,6 +12,7 @@ import {
 import {
   jsonRequest,
   makeCtx,
+  makeDispatchLoader,
   makeScope,
   makeStub,
   makeWorkflowBackend,
@@ -105,8 +106,9 @@ const {
 } = runtimeDispatch;
 
 /** @param {any} args */
-function handleWorkflowRunDispatch(args) {
+function handleWorkflowRunDispatch({ stub, loadFailure, keepStartupAlive, ...args }) {
   return handleWorkflowRunDispatchRaw({
+    loadWorker: makeDispatchLoader(stub, { loadFailure, keepStartupAlive }),
     ...args,
     ctx: args.ctx ?? makeCtx(runtimeDispatch.WorkflowInfrastructureReporter),
     run: {
@@ -523,6 +525,39 @@ test("handleWorkflowRunDispatch invokes named workflow run with step.do facade",
   assert.deepEqual(scope.errors, []);
 });
 
+test("Workflow dispatch distinguishes host load failure from genuine entrypoint and tenant errors", async () => {
+  const missing = "Worker has no such entrypoint: OrderWorkflow";
+  const generic = "Worker bundle could not be loaded";
+  for (const { failure, message, expected } of [
+    { failure: "unavailable", message: missing, expected: null },
+    { failure: "invalid", message: missing, expected: generic },
+    { failure: null, message: missing, expected: missing },
+    { failure: null, message: generic, expected: generic },
+    { failure: null, message: "Redis proxy runtime load failed with 503", expected: "Redis proxy runtime load failed with 503" },
+  ]) {
+    const response = await handleWorkflowRunDispatch({
+      run: {
+        ns: "demo", worker: "shop", frozenVersion: "v1", workflowName: "orders",
+        workflowKey: "wf_load", className: "OrderWorkflow", instanceId: "cold",
+        generation: 1, runToken: "run-1", event: { payload: {} },
+      },
+      scope: makeScope(),
+      env: workflowEnv(null),
+      stub: makeStub({ async run() { throw new Error(message); } }),
+      loadFailure: () => failure,
+    });
+    if (expected === null) {
+      const body = await readJsonResponse(response, 503);
+      assert.equal(body.error, "workflow_backend_unavailable");
+      assert.equal(body.message, "Workflow backend is unavailable");
+    } else {
+      const body = await readJsonResponse(response, 200);
+      assert.equal(body.outcome, "failed");
+      assert.equal(body.error.message, expected);
+    }
+  }
+});
+
 test("handleWorkflowRunDispatch rejects an expired deadline before tenant dispatch", async () => {
   let getEntrypointCalls = 0;
   let runCalls = 0;
@@ -693,6 +728,13 @@ test("handleWorkflowRunDispatch bounds a root run Promise at the absolute deadli
     timerCleared = true;
   });
   const lateRun = Promise.withResolvers();
+  let disposals = 0;
+  const call = Object.assign(lateRun.promise, {
+    [Symbol.dispose]() {
+      disposals++;
+      throw new Error("disposal failed");
+    },
+  });
   /** @type {Array<{ report(code: string): Promise<void> | void }>} */
   const issuedReporters = [];
   await withMockedProperty(Date, "now", () => now, async () => {
@@ -719,7 +761,7 @@ test("handleWorkflowRunDispatch bounds a root run Promise at the absolute deadli
           stub: makeStub({
             entrypoints: {
               OrderWorkflow: {
-                run() { return lateRun.promise; },
+                run() { return call; },
               },
             },
           }, {
@@ -746,7 +788,9 @@ test("handleWorkflowRunDispatch bounds a root run Promise at the absolute deadli
           "workflow_backend_unavailable"
         );
         assert.equal(timerCleared, true);
+        assert.equal(disposals, 1);
         assert.equal(scope.errors.length, 1);
+        assert.match(/** @type {Error} */ (scope.errors[0]).message, /deadline expired/);
         const staleReporter = issuedReporters[0];
         assert.ok(staleReporter);
         assert.throws(
@@ -760,6 +804,35 @@ test("handleWorkflowRunDispatch bounds a root run Promise at the absolute deadli
       });
     });
   });
+});
+
+test("settled Workflow RPCs are not disposed, even when the tenant throws AbortError", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
+  for (const failed of [false, true]) {
+    let disposals = 0;
+    const response = await handleWorkflowRunDispatch({
+      run: {
+        ns: "demo", worker: "shop", frozenVersion: "v1", workflowName: "orders",
+        workflowKey: "wf_settled", className: "OrderWorkflow", instanceId: "settled",
+        generation: 1, runToken: "run-1", dispatchDeadlineMs: Date.now() + 100, event: {},
+      },
+      scope: makeScope(),
+      env: workflowEnv(null),
+      stub: makeStub({
+        run() {
+          const result = failed
+            ? Promise.reject(new DOMException("tenant abort", "AbortError"))
+            : Promise.resolve("done");
+          return Object.assign(result, { [Symbol.dispose]() { disposals++; } });
+        },
+      }),
+    });
+    const body = await readJsonResponse(response, 200);
+    assert.equal(body.outcome, failed ? "failed" : "completed");
+    if (failed) assert.equal(body.error.name, "AbortError");
+    t.mock.timers.tick(101);
+    assert.equal(disposals, 0);
+  }
 });
 
 test("handleWorkflowRunDispatch rechecks the deadline after terminal response construction", async (t) => {
@@ -2685,7 +2758,7 @@ test("handleWorkflowNotifyDispatch invokes reserved workflow notify entrypoint",
   const res = await handleWorkflowNotifyDispatch({
     notify: parsed.body,
     scope,
-    stub: makeStub({
+    loadWorker: makeDispatchLoader(makeStub({
       entrypoints: {
         __WdlWorkflowNotify__: {
           async fetch(/** @type {Request} */ request) {
@@ -2694,7 +2767,7 @@ test("handleWorkflowNotifyDispatch invokes reserved workflow notify entrypoint",
           },
         },
       },
-    }),
+    })),
   });
 
   assert.equal(res.status, 204);
@@ -2703,6 +2776,21 @@ test("handleWorkflowNotifyDispatch invokes reserved workflow notify entrypoint",
   assert.equal(captured.headers.get("x-request-id"), "rid-1");
   assert.deepEqual(await captured.json(), parsed.body);
   assert.deepEqual(scope.errors, []);
+});
+
+test("rejected Workflow notifications keep startup alive", async () => {
+  const scope = makeScope();
+  const error = new Error("notification rejected");
+  let holds = 0;
+  const response = await handleWorkflowNotifyDispatch({
+    notify: {}, scope,
+    loadWorker: makeDispatchLoader(makeStub({ async fetch() { throw error; } }), {
+      keepStartupAlive() { holds++; },
+    }),
+  });
+  assert.equal((await readJsonResponse(response, 502)).error, "workflow_callback_failed");
+  assert.deepEqual(scope.errors, [error]);
+  assert.equal(holds, 1);
 });
 
 test("handleWorkflowRunDispatch allows concurrent step.do calls", async () => {
@@ -4715,6 +4803,7 @@ test("handleWorkflowRunDispatch suspends on step.waitForEvent", async () => {
     return Response.json({ error: "unexpected", message: "unexpected backend call" }, { status: 500 });
   });
   const res = await handleWorkflowRunDispatch({
+    keepStartupAlive: assert.fail,
     run: {
       ns: "demo",
       worker: "shop",

@@ -29,6 +29,7 @@ if (includeLocalConfigs) {
     { name: "d1-native-test", config: "test-workers/d1-compat/native.capnp" },
     { name: "r2-lifetime-test", config: "test-workers/r2-lifetime/config.capnp" },
     { name: "workerd-lifecycle-test", config: "test-workers/workerd-compat/config.capnp" },
+    { name: "workerd-loader-test", config: "test-workers/workerd-compat/loader.capnp" },
     { name: "workerd-maximum-date-test", config: "test-workers/workerd-compat/maximum-date.capnp" }
   );
 }

@@ -246,6 +246,7 @@ services:
     stop_grace_period: 40s
     environment:
       <<: [*internal-auth-env, *ai-runtime-env]
+      WORKERD_ISOLATE_MEMORY_MB: "${USER_RUNTIME_ISOLATE_MEMORY_MB-0}"
       WORKERD_SHUTDOWN_DELAY_MS: "10000"
       REDIS_PROXY_URL: ${USER_RUNTIME_REDIS_PROXY_URL:-http://redis-proxy-user:7070}
       D1_QUERY_TIMEOUT_MS: "3000"

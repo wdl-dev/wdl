@@ -235,9 +235,10 @@ Queue dispatch is stream-driven rather than wall-clock driven:
    retrying the same bytes, such as queue-message decode failures or invalid queue
    dispatch bodies, go directly to DLQ without consuming the retry budget. Aggregate
    request-body-too-large responses are split and retried with smaller batches first.
-   Only a successful HTTP response with outer `outcome: "ok"` and an object `result`
-   can reach ack/retry resolution. After the permanent 400 classification and 413
-   split-or-terminal handling above, every other non-success status, missing or unknown
+   Only a successful HTTP response with outer and inner `outcome: "ok"` can reach
+   ack/retry resolution. Native `exception` and `exceededMemory` outcomes retry
+   the full batch under its normal retry and DLQ policy, even after partial acks.
+   Except for the 400 and 413 cases above, any non-success status, missing or unknown
    outer outcome, non-object result, or unknown inner outcome retries the complete
    batch rather than implicitly acknowledging an unrecognized protocol state. Before
    any destructive acknowledgement, Scheduler requires the complete workerd result:
@@ -307,6 +308,13 @@ Indexes are not authority. Writers add index entries, and scheduler reconcile ow
 cleanup after proving the referenced key is absent.
 
 ## Ownership / Concurrency / Failure Semantics
+
+If Worker lookup fails, cleanup of a previous failed load is unconfirmed, or
+the host cannot read or prepare the bundle, no tenant handler runs. Runtime
+returns HTTP 200 with outer `outcome: "error"` and `error_code: "worker_load_failed"`.
+The tail finish event reports the same failure without the host exception.
+Cron consumes the slot without retrying. Queue retries the entire batch under the
+consumer's retry and DLQ policy; no message is acknowledged as delivered.
 
 Cron:
 
@@ -397,7 +405,11 @@ Important queue signals:
 
 - `queue_messages{outcome=...}`
 - `queue_dispatch_failures{kind=...}`
-- `queue_batch_duration_ms{outcome=...}`
+- Worker lookup and bundle load failures use `kind="loader_error"` and log
+  `queue_dispatch_loader_error` with reason `worker_load_failed`.
+- `queue_batch_duration_ms{outcome=...}` and `queue_batch_dispatched` report
+  `error` for a failed handler even when the dispatch envelope is `ok`. The
+  Scheduler warning reason for `exceededMemory` is `inner_outcome_exceeded_memory`.
 - `queue_delayed_wake_read_errors`
 - Logs around reconcile, `XREADGROUP`, delayed sweep, PEL reap, DLQ, and orphan
   movement, including `queue_batch_dispatched`, `queue_dispatch_transport_error`,
@@ -413,6 +425,10 @@ for loaded worker execution.
 Upgrade the queue data endpoint (`DATA_REDIS_URL`, falling back to `REDIS_URL`)
 to Valkey 9.2 or later before rolling Scheduler. Preserve existing streams, consumer
 groups and pending entries during the upgrade.
+
+Roll Scheduler before the Runtime pools to distinguish `worker_load_failed`
+from handler failures in logs and metrics. Older Schedulers still retry the
+whole batch.
 
 Scheduler's Valkey ACL must allow `XACKDEL` on both the business queue streams and
 the fixed probe key `queue:__system__:scheduler-probe:s`. If the ACL excludes that

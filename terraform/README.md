@@ -424,7 +424,13 @@ The task does not need explicit task ID or endpoint environment variables.
 
 ### Runtime Recycle
 
-`workerLoader` caches by immutable `<ns>:<name>:<version>`, so new deploys are
+Set `user_runtime_isolate_memory_mb = 256` to trial a 256 MiB limit per dynamic
+user Worker isolate. The default `0` leaves V8 in control. This input changes only
+the user-runtime workerd container, not `runtime_memory` or the sidecar reservation.
+Roll out the image with static Worker exclusions before enabling the limit. See
+[user pool sizing and failure behavior](../docs/modules/infra.md#user-worker-memory).
+
+Runtime caches by immutable `<ns>:<name>:<version>`, so new deploys are
 natural cache misses. Active-version cold loads from gateway, scheduled, and queue
 dispatch asynchronously evict cached sibling versions of the same Worker. This is
 best-effort cache removal, not an immediate termination or memory-release guarantee.

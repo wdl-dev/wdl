@@ -6,6 +6,7 @@ import {
   composeScale,
   delay,
   deployAndPromote,
+  dispatchWorkflowReplay,
   gatewayFetch,
   redisSAdd,
   redisCommandCalls,
@@ -119,6 +120,41 @@ test("missing workflow params fail before the run is claimed", async () => {
     assert.equal(redisWorkflowStateHGet(ns, workflowKey, instanceId, "status"), "queued");
     assert.equal(redisWorkflowStateHGet(ns, workflowKey, instanceId, "runToken"), "");
   });
+});
+
+test("a failed frozen bundle read releases the Workflow claim until the proxy recovers", async () => {
+  const ns = uniqueNs("wfload");
+  const version = await deployAndPromote(ns, "shop", {
+    code: WORKER_CODE,
+    workflows: [{ name: "orders", binding: "ORDERS", className: "OrderWorkflow" }],
+  });
+  const workflowKey = workerMeta(ns, "shop", version).workflows[0].workflowKey;
+  const instanceId = "cold-load";
+  const state = (/** @type {string} */ field) => redisWorkflowStateHGet(ns, workflowKey, instanceId, field);
+  await withServiceStopped("scheduler", async () => {
+    // Create directly so the frozen version is still cold on the first tick.
+    const created = serviceInternalPost("workflows", 9120, "/internal/workflows/create", {
+      ns, worker: "shop", frozenVersion: version, workflowName: "orders", workflowKey,
+      className: "OrderWorkflow", instanceId, params: { id: instanceId },
+    });
+    assert.equal(created.status, 200, created.body);
+    const before = state("updatedAtMs");
+    await withServiceStopped("redis-proxy-user", async () => {
+      const failed = dispatchWorkflowReplay(ns, workflowKey, version, instanceId, "probe", {});
+      assert.equal(failed.status, 503, failed.body);
+      assert.equal(responseJson(failed).error, "workflow_backend_unavailable");
+      const tick = serviceInternalPost("workflows", 9120, "/internal/workflows/tick", {});
+      assert.equal(tick.status, 200, tick.body);
+      assert.ok(workflowTickCount(responseJson(tick), "workflowAdmitted") >= 1);
+      await waitUntil("the failed claim is released", () =>
+        state("updatedAtMs") !== before && !state("runToken"));
+      assert.equal(state("status"), "queued");
+      assert.equal(state("runLeaseExpiresAtMs"), "");
+    });
+  });
+  await waitUntil("the same Workflow completes after bundle recovery", () => state("status") === "completed");
+  assert.equal(state("frozenVersion"), version);
+  assert.equal(state("generation"), "1");
 });
 
 test("later workflow ticks admit new runs while a slow run remains active", async () => {

@@ -14,8 +14,7 @@ Runtime 从 Redis 加载不可变 worker version，构建 tenant-facing `env` bi
 - `runtime/runtime.js`：workerLoader cache bookkeeping 和 sibling eviction。
 - `runtime/dispatch.js` 和 `runtime/dispatch/*`：fetch/scheduled/queue/workflow dispatch helper。
 
-Worker 通过不可变 id `<ns>:<worker>:<version>` 加载。Promote 选择已有版本；只有该 id 不在本地 loader cache 中时，dispatch 才会 cold-load。重复 promote 或回滚到已缓存版本不保证创建 fresh isolate。
-`runtime/load.js` 也统一持有 `workerLoader.get()` wrapper：每次 cache miss 都会登记供后续 eviction 使用，只有 active-version dispatch path 会请求 sibling eviction；service binding 加载 pinned version 时不会驱逐 sibling。
+Runtime 按不可变 id `<ns>:<worker>:<version>` 加载 Worker。Promote 选择已有版本。Promote 或回滚后若命中缓存，Runtime 会复用该 isolate，不会驱逐其他版本。
 
 两个 runtime pool 使用同一个 image 和源码，但 capnp config 不同：
 
@@ -111,16 +110,27 @@ Runtime 可以把 Redis bundle metadata 视为 control-authored，但 materializ
 
 ## Ownership / 并发 / 失败语义
 
-- workerLoader cache 没有 LRU。Runtime 给每个 loaded worker 注入 `__WdlAbort__`，并在 active-version cold-load 时 evict sibling historical versions。
-- Service-binding cold load 会记录 loaded version，但不 evict sibling，因为 service binding 可能有意指向 frozen historical version。
-- Internal active-version scheduled/queue dispatch 会 opt into sibling eviction；frozen workflow dispatch 不会。
+- Loader 没有 LRU。Gateway 转发的 fetch 请求以及 scheduled、queue 事件触发冷加载时，Runtime 会尽力驱逐同一 Worker 的其他版本。固定版本的 Service Binding 调用和冻结版本的 Workflow 不触发驱逐。
+- Runtime 在查找 Worker 之前校验 Cron 和 Queue 事件、解码 Queue 消息，并拒绝已过期的 Workflow 派发。这些被拒绝的请求不会触发冷加载或驱逐其他版本。
+- workerd 可能在不通知 Runtime 的情况下卸载已登记的 Worker。冷加载、HTTP 断开或查找后未派发就提前返回时，Runtime 会保留请求上下文，直到预留的 `__WdlAbort__.ready()` RPC 结束。转发的 fetch 被拒绝时也会触发探测，包括缓存命中但租户 handler 抛错的情况。成功的 HTTP 热命中不需要探测。调用方断开后，Runtime 也会为清理探测保活。
+- Service RPC 没有断开信号。查找已登记的 Worker 时，Runtime 立即为请求上下文保活，将探测推迟 25 ms。在此之前调用成功会取消定时器并立即结束保活。原生缓存未命中或调用被拒绝时会提前探测。每次查找最多探测一次。定时器不是调用超时：到期只触发探测，不结束保活，也不重放调用。强制终止上下文仍可能中断清理或启动。
+- 如果 workerd 已经卸载了驱逐目标，Runtime 会记录 `evict_skipped`，原因为 `factory_called`，不会重新加载租户代码。
+- 如果宿主读取或构造 bundle 失败，Runtime 会记录 `loader_failed`。Service Binding 默认入口的 fetch 和 RPC 调用会收到 `Worker bundle could not be loaded`，具名 Service Binding 调用仍收到 workerd 原生的入口不存在错误。因清理未确认而受阻的调用会收到 `Worker load cleanup is still pending`。后续调用可以重新加载同一版本。Runtime 不会重放失败的调用。租户模块自身的初始化仍按 workerd 原生启动语义处理。
+- Cron 和 Queue 将 Worker 查找失败、清理未确认和 bundle 加载失败报告为外层 `outcome: "error"`，错误码为 `error_code: "worker_load_failed"`。Cron 消耗本次 slot，Queue 整批重试。派发冻结版本的 Workflow 时若查找失败、清理未确认或读取 bundle 遇到临时故障，Runtime 返回 `503 workflow_backend_unavailable`，由 Workflows 重试同一实例。原始查找异常只记入宿主日志，不进入响应或 tail 事件。
+- 两个 Runtime 池的 loader 宿主均启用 `rpc_dispose_cancels_call`。只有 Workflow 派发定时器到期时，宿主才会对尚未完成的原始 `run()` RPC 调用 dispose。该操作只尽力取消本次调用，不影响 Worker 启动、claim 释放和提交校验，不改变租户兼容开关，也不取消其他事件。
 - 只要注入 privileged internal Fetcher，wrapper generation 就会避免 raw env 暴露给未包装 entrypoint。Host-wrapper runtime 会在 tenant module 前执行，并捕获参与 handler/env wrapping 决策的 intrinsic，因此 tenant 顶层 prototype mutation 不能绕过 env 边界。
 - Generated wrapper 会把 request id 直接传给每次请求创建的 facade。持久 class instance 使用一个小型 mutable diagnostic context，并在 wrapped handler 开始时刷新；并发或有意重入的调用因此可能观察到另一次 invocation 的 id。该传播只属于 best-effort observability，不是安全或正确性边界，Runtime 也不会为它重写 tenant compatibility flags。Request id 不能用于授权、fence 或去重；其语法仍由 injected canonical request-id module 拥有。
 - Request context wrapper 会把 facade object 换进 env，并在事件类型允许时传播 request id。do-runtime alarm 和 RPC 通过携带外层 request id 的私有 fetch dispatch 进入，不会把平台 metadata 加入 tenant method argument。
 - Tenant `fetch()` 未捕获异常会映射为平台 `502 runtime_error` response，并带 request id。异常细节输出到结构化日志/live tail，不复制进客户端 body；throwable 自身无法转成字符串时，tail formatting 也不能反向覆盖原始异常。
 - Internal scheduled、queue 和 workflow dispatch route 使用 result envelope 表达 handler outcome。Tenant handler error 是 scheduler/workflow 协议中的 outcome state，不是 generic platform transport error。
-- Runtime 没有 route-cache invalidation protocol。`workerLoader` cache key 是不可变 worker id；Gateway 传入选中的版本，不会修改已有 cache entry 的内容。
-- `runtime/tail-worker.js` 通过 `workerCode.tails` 附加到每次 dynamic load。它总是输出结构化 stdout；只有 shared tail forwarder 看到 active subscription 后，才转发到 `wdl tail`。
+- Gateway 传入选中的版本，Runtime 没有路由缓存失效协议。替代 isolate 的原生缓存名在 workerd 诊断日志里可能带有后缀，但不影响路由、Redis key、binding props 或 WDL Worker id。
+- `runtime/tail-worker.js` 通过 `workerCode.tails` 附加到租户 Worker。它总是输出结构化 stdout；只有 shared tail forwarder 看到 active subscription 后，才转发到 `wdl tail`。
+
+### Isolate 内存限额
+
+[用户池限额](infra.zh.md#用户-worker-内存)默认关闭。启用后，在同一不可变版本的同一个 isolate 上执行的并发调用共享额度。其他版本和副本分别计量。该限额不按请求或 namespace 分配，也不作用于 `system-runtime` 或 DO facet。
+
+workerd 会计入堆和外部内存，包括 ArrayBuffer 和 Wasm，允许暂时超过限额。与历史版本主动驱逐不同，如果 GC 无法回收足够内存，原生卸载可能使该 isolate 上**所有**在途调用失败。响应头发出前的 fetch 失败返回 `502 runtime_error`。后续请求可冷加载同一版本。WDL 不会因此自动重放失败请求或撤回已发生的副作用。仍需保留宿主准入预算和容器限制，进程依然可能耗尽内存。
 
 ## 安全边界
 
@@ -148,8 +158,8 @@ Cold-load duration metric 使用 workerd request clock。`bundle_load_stage_dura
 ## 部署 / Rollout 注意事项
 
 - Runtime/Control 合同变化遵循 [infra rollout 注意事项](infra.zh.md#部署--rollout-注意事项)中的 reader-before-writer 流程，不能依赖未协调的同时 rolling。
-- Runtime 不为 loaded worker 开启 workerd 的宽泛 `experimental` flag。Historical-version eviction 会注入 `__WdlAbort__`；当前 bundled workerd baseline 的 `abortIsolate()` 不需要该 flag，并且当前 upstream 实现只移除 loader cache identity，同时允许 outstanding call 自然 drain；升级 workerd 时必须重新核对该行为。
-- Bundled workerd 在 active request 外（包括 dynamic module evaluation）调用 `Date.now()`、无参数 `new Date()` 或 `performance.now()` 时都返回 `0`。Generated wrapper 原样传递 request-owned `ExecutionContext`，因此无需 WDL shim 即可使用 `ctx.abort(reason?)`、`ctx.tracing.startSpan()`、`ctx.tracing.getActiveSpan()`、`Span.recordException()`、span attribute setter、`Span.updateName()`、`Span.setStatus()` 和 `Span.spanContext()`。Tracing method 不需要额外 tracing flag，但方法可用不代表 span 会被导出；`Span.spanContext()` 返回当前 invocation 生成、不会被导出的 id。`ctx.abort()` 只终止当前 stateless invocation，与 host-only `abortIsolate()` eviction 无关。
+- Runtime 不为 loaded worker 开启 workerd 的宽泛 `experimental` flag。Historical-version eviction 会注入 `__WdlAbort__`；当前 bundled workerd baseline 的 `abortIsolate()` 不需要该 flag，并且当前 upstream 实现只移除 loader cache identity，同时允许在途调用自然结束。升级 workerd 时必须重新核对驱逐和在途调用行为，并运行 [runtime-eviction.test.js](../../tests/integration/runtime-eviction.test.js)。该测试在 user-runtime 容器内运行[加载器取消探针](../../test-workers/workerd-compat/loader.capnp)，确认 HTTP 或 RPC 调用取消后仍能重新加载同一版本。
+- Bundled workerd 在 active request 外（包括 dynamic module evaluation）调用 `Date.now()`、无参数 `new Date()` 或 `performance.now()` 时都返回 `0`。Generated wrapper 原样传递 request-owned `ExecutionContext`，因此无需 WDL shim 即可使用 `ctx.abort(reason?)`、`ctx.tracing.startSpan()`、`ctx.tracing.getActiveSpan()`、`Span.recordException()`、span attribute setter、`Span.updateName()`、`Span.setStatus()` 和 `Span.spanContext()`。Tracing method 不需要额外 tracing flag，但方法可用不代表 span 会被导出；`Span.spanContext()` 返回当前 invocation 生成、不会被导出的 id。`ctx.abort()` 只终止当前 stateless invocation，与 `abortIsolate()` 不同；后者也可由已加载的 Worker 主动调用，卸载自身的 isolate。
 - compatibility date 不早于 `2026-08-04` 时，workerd 默认同时启用 `nodejs_compat` 和 `nodejs_compat_v2`。Tenant 如果不需要这两层 surface，必须同时指定 `no_nodejs_compat` 与 `no_nodejs_compat_v2`。
 - WDL 会保留显式 positive compatibility flag，即使所选日期已经启用它。Workerd 2026-08-25 会接受这种产生相同 compiled flag set 的冗余写法；WDL 不复制上游 date-to-flag 映射表。
 - `spec_compliant_dispatch_exceptions` 是受支持的 non-experimental 显式 opt-in，可用于较早的合法日期。所选 compatibility date 不早于 `2026-09-15` 且未显式禁用时默认启用，不会随日历日期自动切换。Control 仍拒绝未来 UTC 日期，bundled 最大日期见 [compatibility](../compatibility.zh.md)。WDL static worker 使用 `2026-04-24`，未显式启用该 flag；native autogate 保持默认值。
@@ -165,6 +175,7 @@ RPC readable cancellation 也会传播到 idle origin；receiver 丢弃未正常
 ## 保护该模块的测试
 
 - `tests/unit/runtime-load.test.js`
+- `tests/unit/runtime-eviction.test.js`
 - `tests/unit/runtime-binding-surface.test.js`
 - `tests/unit/runtime-kv-binding.test.js`
 - `tests/unit/runtime-wrapper-generate.test.js`
@@ -179,6 +190,7 @@ RPC readable cancellation 也会传播到 idle origin；receiver 丢弃未正常
 - `tests/unit/runtime-r2-host.test.js`
 - `tests/unit/runtime-workflows-client.test.js`
 - `tests/integration/worker-modules.test.js`
+- `tests/integration/runtime-eviction.test.js`
 - `tests/integration/service-bindings.test.js`
 - `tests/integration/service-bindings-rpc.test.js`
 - `tests/integration/platform-bindings.test.js`
@@ -196,8 +208,8 @@ RPC readable cancellation 也会传播到 idle origin；receiver 丢弃未正常
 
 ## 已知约束和非目标
 
-- Runtime 不在每个 hot request 上查 Redis 判断 version 是否 active。
-- Active-version cold-load eviction 是异步的，不会与 Gateway cache invalidation 协调。在 bundled workerd 中，`abortIsolate()` 会移除 historical loader cache entry，但不会中止 outstanding call。已经 admission 到前一个 immutable version 的 request 或 WebSocket 可以自然 drain，并让该 isolate 保留到调用结束或 container recycle。
+- 驱逐不保证活动版本常驻缓存。Runtime 不比较版本号，也不向 Redis 复核活动路由。旧版本可能因请求晚到才开始冷加载，也可能先开始却比新版本更晚加载完成，从而驱逐新版本。这只影响缓存驻留，不改变请求路由。
+- 驱逐异步执行。当前 bundled workerd 的 `abortIsolate()` 只移除缓存项，不中止在途调用。已接收的请求或 WebSocket 可以让该 isolate 保留到调用结束或容器重启。
 - Promote 的短暂 stale-route window 内，普通请求仍可能被 admission 到前一个 immutable version 并在那里完成。Gateway WebSocket lifecycle snapshot 会拒绝 stale initial upgrade，并在 backend loss 后避免重新加载已非 active 的 pinned version；它不会给普通 Runtime call 增加 active-version lookup。
 - Workflow replay cache 只是 advisory。
 - 默认跨请求 resolution 策略下，创建者 request 已结束的 pending Promise 在另一个 request 中被 await 时会拒绝；这不代表 request-owned 的在途工作可以安全保存在全局 cache 中。

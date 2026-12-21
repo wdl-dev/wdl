@@ -133,9 +133,11 @@ const loaderWorker :Workerd.Worker = (
   ],
   compatibilityDate = "2026-04-24",
   # Service RPC must deserialize redirect-error Requests and reserialize AbortSignals.
+  # Workflow deadlines dispose the loader host's pending run() RPC.
   compatibilityFlags = [
     "nodejs_compat", "no_nodejs_global_timers", "service_binding_extra_handlers",
-    "enable_request_signal", "fetch_redirect_error", "enable_abortsignal_rpc"
+    "enable_request_signal", "fetch_redirect_error", "enable_abortsignal_rpc",
+    "rpc_dispose_cancels_call"
   ],
   globalOutbound = "network",
   bindings = [

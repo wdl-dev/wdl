@@ -111,10 +111,21 @@ Stateful storage：
 - 七个 Terraform service family 都提供 desired-count 输入，包括默认值为 `1` 的 `system_runtime_desired_count`。全停机维护可将所有 count 设为 `0`；operator 仍须清退旧 task、确认目标 revision 已收敛，再按 release 要求的顺序恢复容量。
 - 只将 system-runtime 设为零也会停止 Control/Auth 与 `__system__` Worker execution，因此 admin API、deploy 和发往系统 Worker 的 dispatch 不可用。其他 runtime pool 仍可能继续服务已有 tenant workload；这不等于全平台停机。
 - 除了 Fargate task memory limit，D1 和 DO 的 workerd container 还会设置显式 container memory hard limit。DO 还会给本地 redis-proxy sidecar 保留内存。
-- 保持 `WORKERD_ISOLATE_MEMORY_MB` 未设置。`workerd serve` 会在启动时校验该变量（0 至 3584 MiB），`workerd test` 不会。WDL 的静态 Worker 和 loader binding 均未配置 `limits.memoryMb`，因此该变量会同时影响宿主和加载的 Worker。正值可能导致 workerd 在内存压力下重启 isolate 或卸载 Worker，不能充当进程内存硬上限。
 - do-runtime 的 `DO_PREVENT_EVICTION` 默认是 `true`，会让 host actor resident，避免当前 workerd 的 actor eviction 中断在途 hibernatable WebSocket 操作。显式 `false` 会为已经验证的 workload 启用 eviction；它不能替代 container memory hard limit。
 - 所有 Terraform Fargate service 都使用 start-before-stop rolling replacement：`maximum_percent = 200`、`minimum_healthy_percent = 100`。Wire-compatible D1/DO release 可以安全重叠 router task，由 owner lease、generation fence 和 supervisor drain 控制状态交接；wire transition 无法安全重叠时，以 release Changelog 的额外 gate 覆盖该默认策略。Scheduler 的 cron claim 按 slot 隔离，不能对同一 cron 的不同时间投影去重。
 - D1/DO 和 scheduler 继续关闭 Availability Zone rebalancing，避免 ECS 在显式 deployment 之外主动迁移 owner 或 control loop；该设置不会串行化显式 rolling deployment。
+
+### 用户 Worker 内存
+
+可选限额作用于 `user-runtime` 中的每个动态 isolate。默认 `0` 表示由 V8 自行管理。试用 256 MiB 时，**只修改用户池**：
+
+- Compose：升级后先运行 `npm run compile:workerd:local`，再执行 `USER_RUNTIME_ISOLATE_MEMORY_MB=256 docker compose up -d user-runtime`。本地 `./dist` 挂载会覆盖镜像中的编译配置，只更新镜像无法保证静态 Worker 不受限额影响。
+- Terraform ECS：设置 `user_runtime_isolate_memory_mb = 256`。
+- Kubernetes：仅在 `user-runtime` 容器上将 `WORKERD_ISOLATE_MEMORY_MB` 覆盖为 `"256"`，不要写入共享 ConfigMap。
+
+取值为 0 到 3584 之间的整数，单位 MiB。修改后重建或滚动更新用户池，设回 `0` 即可关闭。先升级镜像，再开启限额。`workerd serve` 在启动时校验进程变量，并用它填充缺失的 `limits` 块，包括 `workerLoader.limits`。静态 loader 宿主、tail Worker 和本地 AI 测试 Worker 显式设置了 `memoryMb = 0`，只有租户 loader 继承该值。旧镜像没有这些排除项。其他服务不要设置该原生变量。`workerd test` 不会使用这个设置。
+
+这不是 RSS 上限，也不预留内存。容器需要为所有驻留的 isolate 和宿主开销留出容量。关注进程 RSS、原生内存告警、冷加载和调用失败，详见 [Runtime 行为](runtime.zh.md#isolate-内存限额)。
 
 ## 安全边界
 

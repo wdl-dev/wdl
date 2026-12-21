@@ -91,6 +91,18 @@ fn parse_queue_decision(
     })
 }
 
+// An OK dispatch envelope alone does not imply a successful queue handler.
+pub(super) fn queue_outcome_label(res: &RuntimeResponse) -> &'static str {
+    match res
+        .json
+        .as_ref()
+        .and_then(|v| v.get("result")?.get("outcome")?.as_str())
+    {
+        Some("ok") => crate::runtime_outcome_label(res),
+        _ => "error",
+    }
+}
+
 pub(crate) fn decide_outcome(res: &RuntimeResponse, messages: Vec<QueueMessage>) -> OutcomePlan {
     // The status is known before the bounded body read, so 413 remains authoritative
     // even when its diagnostic body cannot be retained.
@@ -139,9 +151,13 @@ pub(crate) fn decide_outcome(res: &RuntimeResponse, messages: Vec<QueueMessage>)
     match json.get("outcome").and_then(JsonValue::as_str) {
         Some("ok") => {}
         Some("error") => {
+            let (kind, reason) = match json.get("error_code").and_then(JsonValue::as_str) {
+                Some("worker_load_failed") => ("loader_error", "worker_load_failed"),
+                _ => ("handler_error", "outer_outcome_error"),
+            };
             return OutcomePlan::RetryAll {
-                kind: "handler_error",
-                reason: "outer_outcome_error".to_string(),
+                kind,
+                reason: reason.to_string(),
                 messages,
             };
         }
@@ -171,29 +187,19 @@ pub(crate) fn decide_outcome(res: &RuntimeResponse, messages: Vec<QueueMessage>)
             messages,
         };
     };
-    match result.get("outcome") {
-        None => {
-            return OutcomePlan::RetryAll {
-                kind: "handler_error",
-                reason: "missing_inner_outcome".to_string(),
-                messages,
-            };
-        }
-        Some(outcome) if outcome.as_str() == Some("ok") => {}
-        Some(outcome) if outcome.as_str() == Some("exception") => {
-            return OutcomePlan::RetryAll {
-                kind: "handler_error",
-                reason: "inner_outcome_exception".to_string(),
-                messages,
-            };
-        }
-        Some(_) => {
-            return OutcomePlan::RetryAll {
-                kind: "handler_error",
-                reason: "invalid_inner_outcome".to_string(),
-                messages,
-            };
-        }
+    let failure = match result.get("outcome") {
+        Some(outcome) if outcome == "ok" => None,
+        Some(outcome) if outcome == "exception" => Some("inner_outcome_exception"),
+        Some(outcome) if outcome == "exceededMemory" => Some("inner_outcome_exceeded_memory"),
+        Some(_) => Some("invalid_inner_outcome"),
+        None => Some("missing_inner_outcome"),
+    };
+    if let Some(reason) = failure {
+        return OutcomePlan::RetryAll {
+            kind: "handler_error",
+            reason: reason.to_string(),
+            messages,
+        };
     }
 
     let message_ids = messages
@@ -825,9 +831,6 @@ mod tests {
         let inner_ok = contract["innerOutcomes"]["ok"]
             .as_str()
             .expect("inner ok outcome must be a string");
-        let inner_exception = contract["innerOutcomes"]["exception"]
-            .as_str()
-            .expect("inner exception outcome must be a string");
         let required_result_fields = contract["requiredResultFields"]
             .as_array()
             .expect("required result fields must be an array");
@@ -871,28 +874,45 @@ mod tests {
                 }
             ));
         }
-        let mut exception_result = complete_queue_result();
-        exception_result
-            .as_object_mut()
-            .expect("queue result must be an object")
-            .insert("outcome".to_string(), json!(inner_exception));
+        assert_eq!(
+            queue_outcome_label(&queue_response_with("outcome", json!(inner_ok))),
+            "ok"
+        );
+        let load_failure = RuntimeResponse {
+            status: Some(200),
+            json: Some(json!({
+                "outcome": contract["outerOutcomes"]["error"],
+                "error_code": contract["loadFailureCode"],
+            })),
+            text: None,
+            error: None,
+        };
+        assert_eq!(queue_outcome_label(&load_failure), "error");
         assert!(matches!(
-            decide_outcome(
-                &RuntimeResponse {
-                    status: Some(200),
-                    json: Some(json!({
-                        "outcome": outer_ok,
-                        "result": exception_result
-                    })),
-                    text: None,
-                    error: None,
-                },
-                messages,
-            ),
+            decide_outcome(&load_failure, vec![msg("a", "1-0", "0"), msg("b", "2-0", "0")]),
             OutcomePlan::RetryAll {
-                kind: "handler_error",
-                ..
-            }
+                kind: "loader_error",
+                reason,
+                messages,
+            } if reason == "worker_load_failed" && messages.len() == 2
         ));
+        for (key, expected_reason) in [
+            ("exception", "inner_outcome_exception"),
+            ("exceededMemory", "inner_outcome_exceeded_memory"),
+        ] {
+            let mut response =
+                queue_response_with("outcome", contract["innerOutcomes"][key].clone());
+            // A failed native event cannot acknowledge even a partially handled batch.
+            response.json.as_mut().unwrap()["result"]["ackAll"] = json!(true);
+            assert_eq!(queue_outcome_label(&response), "error");
+            assert!(matches!(
+                decide_outcome(&response, vec![msg("a", "1-0", "0"), msg("b", "2-0", "0")]),
+                OutcomePlan::RetryAll {
+                    kind: "handler_error",
+                    reason,
+                    messages,
+                } if reason == expected_reason && messages.len() == 2
+            ));
+        }
     }
 }

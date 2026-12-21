@@ -42,8 +42,6 @@ export function bindRuntime(env) {
 export function runtimeServiceAllowsNamespace(service, namespace) {
   return service === (namespace === "__system__" ? "system-runtime" : "user-runtime");
 }
-export function evictSiblings() { return Promise.resolve(); }
-export function recordLoadedWorker() {}
 `);
 const runtimeDispatchUrl = moduleDataUrl(`
 export class WorkflowInfrastructureReporter {}

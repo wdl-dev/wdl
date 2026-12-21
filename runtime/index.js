@@ -64,20 +64,20 @@ export default class Runtime extends WorkerEntrypoint {
         return scope.respond(jsonError(403, "runtime_pool_mismatch", "Worker namespace is not allowed in this runtime pool"));
       }
 
-      // Gateway-routed traffic is the authoritative "this version is active"
-      // signal. Service-binding cold-loads use the same helper without eviction.
-      const { stub } = getLoadedWorkerStub({
-        requestId: scope.requestId, env, ctx,
+      const forwardRequest = new Request(request);
+      stripInternalAuthHeader(forwardRequest.headers);
+      forwardRequest.headers.set("x-request-id", scope.requestId);
+
+      // Only active-version traffic triggers sibling eviction on a cold load.
+      const { stub, keepStartupAlive } = await getLoadedWorkerStub({
+        requestId: scope.requestId, env, ctx, signal: request.signal,
         ns: namespace, worker: workerName, version, workerId,
         metrics: runtime.metrics, log: runtime.log,
         evictOnLoad: true,
       });
 
-      const forwardRequest = new Request(request);
-      stripInternalAuthHeader(forwardRequest.headers);
-      forwardRequest.headers.set("x-request-id", scope.requestId);
       return await handleFetchDispatch({
-        request: forwardRequest, stub, scope, env, ctx,
+        request: forwardRequest, stub, keepStartupAlive, scope, env, ctx,
         identity: {
           namespace,
           workerName,

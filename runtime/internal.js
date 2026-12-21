@@ -2,7 +2,7 @@
 // runtime/index.js on :8081; scheduler/workflows call this worker on :8088.
 
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { parseDispatchWorkerId } from "shared-worker-id";
+import { formatWorkerId, parseDispatchWorkerId } from "shared-worker-id";
 import {
   internalErrorResponse,
   jsonError,
@@ -25,10 +25,7 @@ import { prepareWorkflowReplayCacheMetrics } from "runtime-dispatch-workflow-rep
 import { prepareAiCapacityMetrics } from "runtime-bindings-ai-capacity";
 import { prepareKvReadCapacityMetrics } from "runtime-bindings-kv-capacity";
 import { getLoadedWorkerStub } from "runtime-load";
-import {
-  bindRuntime,
-  runtimeServiceAllowsNamespace,
-} from "runtime-state";
+import { bindRuntime, runtimeServiceAllowsNamespace } from "runtime-state";
 
 /**
  * @typedef {{ get(id: string, factory: () => Promise<unknown>): import("runtime-dispatch").LoadedWorkerStub }} RuntimeLoader
@@ -38,15 +35,21 @@ import {
  */
 
 /**
- * @param {{ env: RuntimeInternalEnv, ctx: { waitUntil(promise: Promise<unknown>): void }, runtime: RuntimeBinding, scope: RuntimeScope, namespace: string, workerName: string, version: string, evictOnLoad?: boolean }} opts
+ * @param {{ env: RuntimeInternalEnv, ctx: { waitUntil(promise: Promise<unknown>): void }, signal: AbortSignal, runtime: RuntimeBinding, scope: RuntimeScope, namespace: string, workerName: string, version: string, evictOnLoad?: boolean }} opts
  */
-function loadStub({ env, ctx, runtime, scope, namespace, workerName, version, evictOnLoad = false }) {
-  return getLoadedWorkerStub({
-    requestId: scope.requestId, env, ctx,
-    ns: namespace, worker: workerName, version,
-    metrics: runtime.metrics, log: runtime.log,
-    evictOnLoad,
-  });
+function dispatchTarget({ env, ctx, signal, runtime, scope, namespace, workerName, version, evictOnLoad = false }) {
+  const workerId = formatWorkerId({ namespace, worker: workerName, version });
+  return {
+    identity: { namespace, workerName, workerId, requestId: scope.requestId },
+    // A lookup can start a native load even for an already registered name.
+    // Let each handler validate its event before asking for a stub.
+    loadWorker: () => getLoadedWorkerStub({
+      requestId: scope.requestId, env, ctx, signal,
+      ns: namespace, worker: workerName, version, workerId,
+      metrics: runtime.metrics, log: runtime.log,
+      evictOnLoad,
+    }),
+  };
 }
 
 /** @param {{ serviceName: string }} runtime @param {string} namespace */
@@ -96,6 +99,7 @@ export default class RuntimeInternal extends WorkerEntrypoint {
         return scope.respond(internalAuthFailureResponse());
       }
 
+      const signal = request.signal;
       if (request.method === "POST" && pathname === "/internal/workflows/run") {
         scope.setRoute("workflow_run");
         const parsed = await readWorkflowRunDispatch(request);
@@ -106,15 +110,9 @@ export default class RuntimeInternal extends WorkerEntrypoint {
         version = run.frozenVersion;
         const mismatch = runtimePoolMismatchResponse(runtime, namespace);
         if (mismatch) return scope.respond(mismatch);
-        const { workerId, stub } = loadStub({ env, ctx, runtime, scope, namespace, workerName, version });
         return await handleWorkflowRunDispatch({
-          run, stub, scope, env, ctx,
-          identity: {
-            namespace,
-            workerName,
-            workerId,
-            requestId: scope.requestId,
-          },
+          run, scope, env, ctx,
+          ...dispatchTarget({ env, ctx, signal, runtime, scope, namespace, workerName, version }),
         });
       }
 
@@ -128,8 +126,10 @@ export default class RuntimeInternal extends WorkerEntrypoint {
         version = notify.frozenVersion;
         const mismatch = runtimePoolMismatchResponse(runtime, namespace);
         if (mismatch) return scope.respond(mismatch);
-        const { stub } = loadStub({ env, ctx, runtime, scope, namespace, workerName, version });
-        return await handleWorkflowNotifyDispatch({ notify, stub, scope });
+        return await handleWorkflowNotifyDispatch({
+          notify, scope,
+          ...dispatchTarget({ env, ctx, signal, runtime, scope, namespace, workerName, version }),
+        });
       }
 
       const workerId = request.headers.get("x-worker-id");
@@ -147,37 +147,17 @@ export default class RuntimeInternal extends WorkerEntrypoint {
 
       if (request.method === "POST" && pathname === "/_scheduled") {
         scope.setRoute("scheduled");
-        const { stub } = loadStub({
-          env, ctx, runtime, scope,
-          namespace, workerName, version,
-          evictOnLoad: true,
-        });
         return await handleScheduledDispatch({
-          request, stub, scope, env, ctx,
-          identity: {
-            namespace,
-            workerName,
-            workerId,
-            requestId: scope.requestId,
-          },
+          request, scope, env, ctx,
+          ...dispatchTarget({ env, ctx, signal, runtime, scope, namespace, workerName, version, evictOnLoad: true }),
         });
       }
 
       if (request.method === "POST" && pathname === "/_queued") {
         scope.setRoute("queued");
-        const { stub } = loadStub({
-          env, ctx, runtime, scope,
-          namespace, workerName, version,
-          evictOnLoad: true,
-        });
         return await handleQueuedDispatch({
-          request, stub, scope, env, ctx,
-          identity: {
-            namespace,
-            workerName,
-            workerId,
-            requestId: scope.requestId,
-          },
+          request, scope, env, ctx,
+          ...dispatchTarget({ env, ctx, signal, runtime, scope, namespace, workerName, version, evictOnLoad: true }),
         });
       }
 

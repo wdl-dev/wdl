@@ -10,7 +10,7 @@ use crate::{
 };
 
 use super::super::{Consumer, OutcomePlan, QueueMessage};
-use super::outcome::decide_outcome;
+use super::outcome::{decide_outcome, queue_outcome_label};
 use super::retry::{
     record_queue_dispatch_failures, record_queue_messages, retry_messages_batch,
     terminal_messages_batch,
@@ -56,7 +56,11 @@ pub(crate) async fn apply_queue_outcome(
                 log(
                     state,
                     LogLevel::Warn,
-                    "queue_dispatch_handler_error",
+                    if kind == "loader_error" {
+                        "queue_dispatch_loader_error"
+                    } else {
+                        "queue_dispatch_handler_error"
+                    },
                     json!({
                         "worker_id": consumer.worker_id,
                         "queue": consumer.queue,
@@ -193,7 +197,7 @@ pub(crate) async fn dispatch_messages(
             let res =
                 post_runtime(state, "/_queued", &body, &consumer.worker_id, &request_id).await;
             let duration_ms = now_ms() - fired_at;
-            let outcome = crate::runtime_outcome_label(&res);
+            let outcome = queue_outcome_label(&res);
             state.metrics.observe(
                 "queue_batch_duration_ms",
                 &[("service", SERVICE), ("outcome", outcome)],

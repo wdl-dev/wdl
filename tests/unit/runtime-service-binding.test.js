@@ -24,6 +24,8 @@ const { ServiceBinding } = await importRepositoryModule("runtime/bindings/servic
        return {
          workerId: options.workerId,
          stub: options.env.LOADER.get(options.workerId, async () => ({})),
+         rpcSucceeded() { options.succeeded = true; },
+         keepStartupAlive() { options.protected = true; },
        };
      };`
   ],
@@ -57,6 +59,9 @@ function makeEntrypointMethods(/** @type {string} */ name, /** @type {any} */ op
     },
     ping(/** @type {unknown[]} */ ...args) {
       return { args, name, opts, targetId };
+    },
+    async fail() {
+      throw new Error("RPC rejected");
     },
   };
 }
@@ -117,7 +122,32 @@ test("ServiceBinding RPC cold-load does not mint a service-binding request id", 
   const options = loaderCallbackOptions();
   assert.equal(options.length, 1);
   assert.equal(options[0].requestId, null);
+  assert.equal(options[0].signal, undefined);
   assert.equal(options[0].evictOnLoad, undefined);
+});
+
+test("only a fulfilled Service RPC proves startup to the loader", async () => {
+  resetLoaderCallbackOptions();
+  const binding = makeServiceBinding();
+  await assert.rejects(binding.missingMethod(), TypeError);
+  await assert.rejects(binding.fail(), /RPC rejected/);
+  await binding.ping();
+  const options = loaderCallbackOptions();
+  assert.equal(options[0].succeeded, undefined);
+  assert.equal(options[1].succeeded, undefined);
+  assert.equal(options[2].succeeded, true);
+  assert.deepEqual(options.map((option) => Boolean(option.protected)), [true, true, false]);
+});
+
+test("a rejected Service Binding fetch protects startup without replacing the error", async () => {
+  resetLoaderCallbackOptions();
+  const binding = makeServiceBinding();
+  const error = new Error("fetch rejected");
+  binding.env.LOADER.get = () => ({
+    getEntrypoint: () => ({ async fetch() { throw error; } }),
+  });
+  await assert.rejects(binding.fetch(new Request("https://worker.example/")), error);
+  assert.equal(loaderCallbackOptions()[0].protected, true);
 });
 
 test("ServiceBinding fetch strips caller-supplied platform forwarding headers", async () => {
@@ -146,9 +176,10 @@ test("ServiceBinding fetch cold-load propagates request id when present", async 
   const binding = makeServiceBinding();
   const requestId = "req-123";
 
-  const response = await binding.fetch(new Request("https://worker.workers.example/rpc", {
+  const request = new Request("https://worker.workers.example/rpc", {
     headers: { "x-request-id": requestId },
-  }));
+  });
+  const response = await binding.fetch(request);
   const result = await readJsonResponse(response, 200);
 
   assert.deepEqual(result.opts, { props: { callerNs: "caller-ns" } });
@@ -156,6 +187,7 @@ test("ServiceBinding fetch cold-load propagates request id when present", async 
   const options = loaderCallbackOptions();
   assert.equal(options.length, 1);
   assert.equal(options[0].requestId, requestId);
+  assert.equal(options[0].signal, request.signal);
 });
 
 test("ServiceBinding fetch canonicalizes request ids without minting replacements", async () => {

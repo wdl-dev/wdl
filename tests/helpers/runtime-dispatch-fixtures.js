@@ -39,6 +39,14 @@ export function makeStub(entrypoint, stubOptions = {}) {
   };
 }
 
+/**
+ * @param {ReturnType<typeof makeStub>} stub
+ * @param {{ loadFailure?: () => string | null, keepStartupAlive?: () => void }} [options]
+ */
+export function makeDispatchLoader(stub, { loadFailure = () => null, keepStartupAlive = () => {} } = {}) {
+  return async () => ({ stub, loadFailure, keepStartupAlive });
+}
+
 /** @param {new (ctx: any, env: any) => unknown} [WorkflowInfrastructureReporter] */
 export function makeCtx(WorkflowInfrastructureReporter) {
   /** @type {Promise<unknown>[]} */

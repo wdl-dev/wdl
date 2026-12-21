@@ -96,6 +96,13 @@ The workerd image uses the non-local/production-mesh compiled configs (`gateway.
 directly, so this stack does not need the local Compose Envoy sidecar. D1 has no local
 config variant.
 
+To trial a 256 MiB limit per dynamic user Worker isolate, set
+`WORKERD_ISOLATE_MEMORY_MB` to `"256"` in the `user-runtime` container's `env`
+in your overlay. The base sets `"0"` (off). Do not put this in `wdl-config`:
+other services also consume that ConfigMap. Upgrade the image first. This does
+not replace the Pod's memory limits. See the
+[user pool memory contract](../../docs/modules/infra.md#user-worker-memory).
+
 The base also installs ingress-only NetworkPolicies. Kubernetes ClusterIP
 Services are not an isolation boundary by themselves: without NetworkPolicy, any
 pod in the namespace can usually reach Valkey and the runtime internal sockets.

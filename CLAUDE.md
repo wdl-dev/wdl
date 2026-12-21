@@ -53,9 +53,9 @@ shared crate `wdl-rust-common`.
 - **Namespace is the account boundary.** Tenant namespace names follow the current
   grammar in `shared/ns-pattern.js`; reserved namespaces are exact literals, not a
   broad `__*` convention.
-- **Worker identity is immutable version id.** Runtime loader keys are
-  `<ns>:<worker>:<version>`. Do not route hot requests by mutable active state inside
-  runtime.
+- **Worker identity is immutable.** The WDL Worker ID is `<ns>:<worker>:<version>`.
+  If the primary name is retiring, only the replacement's native cache name may
+  carry a `~<uuid>` suffix. Runtime must not resolve active versions on the hot path.
 - **Gateway owns route resolution.** Runtime takes `x-worker-id`; it does not keep a
   route table or subscribe to route invalidations.
 - **Control is the control-plane writer.** Do not add alternate Redis writers for

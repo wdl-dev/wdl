@@ -257,6 +257,21 @@ variable "runtime_memory" {
   }
 }
 
+variable "user_runtime_isolate_memory_mb" {
+  type        = number
+  default     = 0
+  nullable    = false
+  description = "Per-isolate memory limit in MiB for dynamically loaded user-runtime Workers. 0 leaves V8 in control; 256 is the suggested opt-in trial value."
+  validation {
+    condition = (
+      var.user_runtime_isolate_memory_mb >= 0 &&
+      var.user_runtime_isolate_memory_mb <= 3584 &&
+      floor(var.user_runtime_isolate_memory_mb) == var.user_runtime_isolate_memory_mb
+    )
+    error_message = "user_runtime_isolate_memory_mb must be an integer from 0 to 3584."
+  }
+}
+
 variable "d1_runtime_container_memory" {
   type        = number
   default     = null
