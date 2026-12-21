@@ -108,7 +108,7 @@ Bundled workerd 允许 `Fetcher` 和 Durable Object class stub 在不启用 expe
 
 `enable_abortsignal_rpc`（`2027-01-12` 起默认启用）允许发送端通过 Service RPC 传递 `AbortSignal`，既能直接传递，也能放在 `Request` 等值中。未启用时，序列化显式信号会抛出 `DataCloneError`。接收端可观察取消及其原因，但需自行停止工作。这与 dispose RPC promise 相互独立，也不会扩展 WDL 自定义 DO RPC 可传递的值类型。
 
-`rpc_dispose_cancels_call` 是允许使用的 non-experimental opt-in，date default 为 `2027-01-12`。启用后 dispose 进行中的 native RPC promise 会让 caller 收到 `AbortError`，但不会回滚写入或停止已经运行的 Durable Object method。WDL 自定义 DO/D1/R2/Workflow promise facade 不暴露 native disposer；取消 service-binding call 也不保证取消其 host forwarder 发出的每个下游调用。
+`rpc_dispose_cancels_call` 是允许使用的 non-experimental opt-in，date default 为 `2027-01-12`。启用后 dispose 进行中的 native RPC promise 会让 caller 收到 `AbortError`，但不会回滚写入或停止已经运行的 Durable Object method。WDL 自定义 DO/D1/R2/Workflow promise facade 不暴露 native disposer；取消 service-binding call 也不保证取消其 host forwarder 发出的每个下游调用。Runtime 宿主单独启用该开关，在派发超时时尝试取消尚未完成的 Workflow `run()` 调用，不会为租户 Worker 启用该开关。
 
 在 EOF 前取消经 RPC 传递的 readable stream 会通知其 source，包括尚无数据的 idle source。丢弃未正常结束的 native writable stream 会 abort 其 sink，正常 close 不会；仅释放 reader lock 不等于取消。这些生命周期信号不会回滚已完成的操作，也不保证 context teardown 时仍能清理，WDL 保留独立 deadline 和预算。经过 native pump 转发时，取消原因可能被替换为通用的断线错误。
 

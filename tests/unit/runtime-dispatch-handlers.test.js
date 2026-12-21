@@ -5,6 +5,7 @@ import {
   installTailFetchSpy,
   jsonRequest,
   makeCtx,
+  makeDispatchLoader,
   makeScope,
   makeStub,
   tailAppendPayloads,
@@ -19,9 +20,16 @@ const {
   handleScheduledDispatch,
 } = runtimeDispatch;
 const { _resetWorkflowReplayCacheForTest } = runtimeDispatchWorkflowReplayCache;
+
+/** @param {any} entrypoint @param {Parameters<typeof makeDispatchLoader>[1]} [options] */
+function eventLoader(entrypoint, options) {
+  return makeDispatchLoader(makeStub(entrypoint), options);
+}
+
 const queueRuntimeResponse = /** @type {{
  *   outerOutcomes: { error: string, ok: string },
- *   innerOutcomes: { exception: string, ok: string },
+ *   innerOutcomes: { exception: string, exceededMemory: string, ok: string },
+ *   loadFailureCode: string,
  *   requiredResultFields: string[],
  * }} */ (readRepositoryJson("tests/fixtures/queue-runtime-response.json"));
 
@@ -48,7 +56,7 @@ test("handleScheduledDispatch forwards normalized scheduler payload", async () =
   const res = await handleScheduledDispatch({
     request: jsonRequest({ scheduledTime: 123, cron: "* * * * *" }),
     scope,
-    stub: makeStub({
+    loadWorker: eventLoader({
       async scheduled(/** @type {any} */ payload) {
         calls.push(payload);
         return { outcome: "ok" };
@@ -80,7 +88,7 @@ test("handleScheduledDispatch emits start and finish tail events with worker ide
         workerId: "demo:cron-worker:v1",
         requestId: "rid-scheduled",
       },
-      stub: makeStub({
+      loadWorker: eventLoader({
         async scheduled() {
           return { outcome: "ok" };
         },
@@ -147,7 +155,7 @@ test("handleScheduledDispatch checks active subscriptions before appending tail 
         workerId: "demo:cold-cron-worker:v1",
         requestId: "rid-cold-scheduled",
       },
-      stub: makeStub({
+      loadWorker: eventLoader({
         async scheduled() {
           return { outcome: "ok" };
         },
@@ -192,6 +200,7 @@ test("handleFetchDispatch skips tail envelope work for a fresh inactive-worker c
       env,
       ctx: primeCtx,
       identity,
+      keepStartupAlive: assert.fail,
       stub,
     });
     await Promise.all(primeCtx.tasks);
@@ -211,6 +220,7 @@ test("handleFetchDispatch skips tail envelope work for a fresh inactive-worker c
       env,
       ctx: cachedCtx,
       identity,
+      keepStartupAlive: assert.fail,
       stub,
     });
 
@@ -246,6 +256,7 @@ test("handleFetchDispatch emits start and finish tail events with status", async
         workerId: "demo:fetch-worker:v1",
         requestId: "rid-fetch",
       },
+      keepStartupAlive: assert.fail,
       stub: makeStub({
         async fetch() {
           return new Response("created", { status: 201 });
@@ -312,6 +323,7 @@ test("handleFetchDispatch truncates tail path fields before append", async () =>
         workerId: "demo:fetch-worker:v1",
         requestId: "rid-fetch",
       },
+      keepStartupAlive: assert.fail,
       stub: makeStub({
         async fetch() {
           return new Response("ok");
@@ -344,6 +356,7 @@ test("handleFetchDispatch preserves falsey thrown values in the error finish tai
   const ctx = makeCtx();
   const scope = makeScope();
   const err = 0;
+  let holds = 0;
 
   try {
     const res = await handleFetchDispatch({
@@ -357,6 +370,7 @@ test("handleFetchDispatch preserves falsey thrown values in the error finish tai
         workerId: "demo:fetch-error-worker:v1",
         requestId: "rid-fetch-error",
       },
+      keepStartupAlive: () => { holds++; },
       stub: makeStub({
         async fetch() {
           throw err;
@@ -366,6 +380,7 @@ test("handleFetchDispatch preserves falsey thrown values in the error finish tai
     await Promise.all(ctx.tasks);
 
     assert.equal(res.status, 502);
+    assert.equal(holds, 1);
     assert.deepEqual(scope.errors, [err]);
     const events = tailAppendPayloads(fetchSpy.calls).map((e) => e.payload);
     assert.equal(events.length, 2);
@@ -379,23 +394,42 @@ test("handleFetchDispatch preserves falsey thrown values in the error finish tai
   }
 });
 
+test("fetch keeps startup alive if tail setup fails before dispatch", async () => {
+  const scope = makeScope();
+  const error = new Error("context closing");
+  let holds = 0;
+  const response = await handleFetchDispatch({
+    request: new Request("https://worker.example/"),
+    scope, env: {}, ctx: { waitUntil() { throw error; } },
+    identity: { namespace: "demo", workerName: "closing", workerId: "demo:closing:v1", requestId: "rid" },
+    stub: makeStub({ fetch: assert.fail }),
+    keepStartupAlive() { holds++; },
+  });
+  assert.equal(response.status, 502);
+  assert.deepEqual(scope.errors, [error]);
+  assert.equal(holds, 1);
+});
+
 test("handleScheduledDispatch records handler errors without turning them into HTTP 5xx", async () => {
   const scope = makeScope();
   const err = new Error("scheduled failed");
+  let holds = 0;
   const res = await handleScheduledDispatch({
     request: jsonRequest({ scheduledTime: 123, cron: "* * * * *" }),
     scope,
-    stub: makeStub({
+    loadWorker: eventLoader({
       async scheduled() {
         throw err;
       },
-    }),
+    }, { keepStartupAlive() { holds++; } }),
   });
 
   const body = await readJsonResponse(res, 200);
+  assert.equal(holds, 1);
   assert.deepEqual(scope.errors, [err]);
   assert.equal(body.outcome, "error");
   assert.equal(body.error, "scheduled failed");
+  assert.equal(body.error_code, undefined);
 });
 
 test("handleScheduledDispatch preserves falsey thrown values", async () => {
@@ -404,7 +438,7 @@ test("handleScheduledDispatch preserves falsey thrown values", async () => {
     const res = await handleScheduledDispatch({
       request: jsonRequest({ scheduledTime: 123, cron: "* * * * *" }),
       scope,
-      stub: makeStub({
+      loadWorker: eventLoader({
         async scheduled() {
           throw thrown;
         },
@@ -423,7 +457,7 @@ test("handleScheduledDispatch maps service_binding_extra_handlers exception outc
   const res = await handleScheduledDispatch({
     request: jsonRequest({ scheduledTime: 123, cron: "* * * * *" }),
     scope,
-    stub: makeStub({
+    loadWorker: eventLoader({
       async scheduled() {
         return { outcome: "exception", error: "thrown by handler" };
       },
@@ -441,7 +475,7 @@ test("handleScheduledDispatch reports native limit outcomes without inviting ret
   const res = await handleScheduledDispatch({
     request: jsonRequest({ scheduledTime: 123, cron: "* * * * *" }),
     scope,
-    stub: makeStub({ async scheduled() { return { outcome: "exceededMemory", noRetry: false }; } }),
+    loadWorker: eventLoader({ async scheduled() { return { outcome: "exceededMemory", noRetry: false }; } }),
   });
   const body = await readJsonResponse(res, 200);
   assert.equal(body.outcome, "error");
@@ -465,7 +499,7 @@ test("handleQueuedDispatch decodes queue messages before JSRPC dispatch", async 
       }],
     }),
     scope,
-    stub: makeStub({
+    loadWorker: eventLoader({
       async queue(/** @type {string} */ queueName, /** @type {any[]} */ messages) {
         calls.push({ queueName, messages });
         return queueResult({
@@ -510,7 +544,7 @@ test("handleQueuedDispatch records service_binding_extra_handlers exception outc
       }],
     }),
     scope,
-    stub: makeStub({
+    loadWorker: eventLoader({
       async queue() {
         return {
           outcome: "exception",
@@ -527,6 +561,69 @@ test("handleQueuedDispatch records service_binding_extra_handlers exception outc
   assert.equal(body.outcome, queueRuntimeResponse.outerOutcomes.ok);
   assert.equal(body.result.outcome, queueRuntimeResponse.innerOutcomes.exception);
   assert.deepEqual(scope.errors, ["queue handler threw"]);
+});
+
+test("a host load failure overrides a native queue exception in the envelope and tail", async () => {
+  const fetchSpy = installTailFetchSpy(["demo:load-failure"]);
+  const ctx = makeCtx();
+  try {
+    const response = await handleQueuedDispatch({
+      request: jsonRequest({
+        queue: "jobs",
+        messages: [{ id: "m1", first_seen_ms: "123", attempts: "0", body_b64: btoa("payload"), content_type: "text" }],
+      }),
+      scope: makeScope(),
+      ctx,
+      identity: { namespace: "demo", workerName: "load-failure", workerId: "demo:load-failure:v1", requestId: "rid-load" },
+      env: { REDIS_PROXY_URL: "http://proxy/", WDL_INTERNAL_AUTH_TOKEN: "test-internal-auth-token" },
+      loadWorker: eventLoader({ async queue() { return queueResult({ outcome: "exception" }); } }, {
+        loadFailure: () => "unavailable",
+      }),
+    });
+    const body = await readJsonResponse(response, 200);
+    assert.equal(body.outcome, queueRuntimeResponse.outerOutcomes.error);
+    assert.equal(body.error_code, queueRuntimeResponse.loadFailureCode);
+    assert.equal(body.result, undefined);
+    await Promise.all(ctx.tasks);
+    const finish = tailAppendPayloads(fetchSpy.calls).at(-1)?.payload;
+    assert.equal(finish?.phase, "finish");
+    assert.equal(finish?.error_code, queueRuntimeResponse.loadFailureCode);
+    assert.equal(finish?.error, "Worker bundle could not be loaded");
+  } finally {
+    fetchSpy.restore();
+  }
+});
+
+test("handleQueuedDispatch reports exceededMemory to tail and preserves the native decision", async () => {
+  const fetchSpy = installTailFetchSpy(["demo:consumer"]);
+  const scope = makeScope();
+  const ctx = makeCtx();
+  try {
+    const outcome = queueRuntimeResponse.innerOutcomes.exceededMemory;
+    const response = await handleQueuedDispatch({
+      request: jsonRequest({
+        queue: "jobs",
+        messages: [{ id: "m1", first_seen_ms: "123", attempts: "0", body_b64: btoa("payload"), content_type: "text" }],
+      }),
+      scope,
+      ctx,
+      identity: { namespace: "demo", workerName: "consumer", workerId: "demo:consumer:v1", requestId: "rid-memory" },
+      env: { REDIS_PROXY_URL: "http://proxy/", WDL_INTERNAL_AUTH_TOKEN: "test-internal-auth-token" },
+      loadWorker: eventLoader({ async queue() { return queueResult({ outcome }); } }),
+    });
+    const body = await readJsonResponse(response, 200);
+    assert.equal(body.outcome, queueRuntimeResponse.outerOutcomes.ok);
+    assert.equal(body.result.outcome, outcome);
+    assert.deepEqual(scope.errors, ["queue handler failed: exceededMemory"]);
+    await Promise.all(ctx.tasks);
+    const finish = tailAppendPayloads(fetchSpy.calls).at(-1)?.payload;
+    assert.ok(finish, "queue dispatch must emit a finish event");
+    assert.equal(finish.phase, "finish");
+    assert.equal(finish.outcome, "error");
+    assert.equal(finish.error, scope.errors[0]);
+  } finally {
+    fetchSpy.restore();
+  }
 });
 
 test("handleQueuedDispatch accepts structural queue results without a specific prototype", async () => {
@@ -550,7 +647,7 @@ test("handleQueuedDispatch accepts structural queue results without a specific p
       }],
     }),
     scope,
-    stub: makeStub({
+    loadWorker: eventLoader({
       async queue() {
         return result;
       },
@@ -594,7 +691,7 @@ test("handleQueuedDispatch fails closed on malformed queue handler results", asy
         }],
       }),
       scope,
-      stub: makeStub({
+      loadWorker: eventLoader({
         async queue() {
           return result;
         },
@@ -610,6 +707,7 @@ test("handleQueuedDispatch fails closed on malformed queue handler results", asy
 test("handleQueuedDispatch preserves falsey thrown values", async () => {
   for (const thrown of [0, false]) {
     const scope = makeScope();
+    let holds = 0;
     const res = await handleQueuedDispatch({
       request: jsonRequest({
         queue: "jobs",
@@ -622,16 +720,18 @@ test("handleQueuedDispatch preserves falsey thrown values", async () => {
         }],
       }),
       scope,
-      stub: makeStub({
+      loadWorker: eventLoader({
         async queue() {
           throw thrown;
         },
-      }),
+      }, { keepStartupAlive() { holds++; } }),
     });
 
     const body = await readJsonResponse(res, 200, String(thrown));
+    assert.equal(holds, 1);
     assert.deepEqual(scope.errors, [thrown]);
     assert.equal(body.outcome, queueRuntimeResponse.outerOutcomes.error);
+    assert.equal(body.error_code, undefined);
     assert.equal(body.error, String(thrown));
   }
 });
@@ -651,7 +751,7 @@ test("handleQueuedDispatch maps invalid base64 to a permanent decode failure", a
       }],
     }),
     scope,
-    stub: makeStub({
+    loadWorker: eventLoader({
       async queue() {
         dispatchCalls += 1;
         return queueResult();
@@ -693,7 +793,7 @@ test("handleQueuedDispatch accepts legal queue batches above the small dispatch 
       ],
     }),
     scope,
-    stub: makeStub({
+    loadWorker: eventLoader({
       async queue(/** @type {string} */ queueName, /** @type {any[]} */ messages) {
         calls.push({ queueName, messages });
         return queueResult();
@@ -733,7 +833,7 @@ test("handleQueuedDispatch emits start and finish tail events with queue batch m
         workerId: "demo:queue-worker:v2",
         requestId: "rid-queue",
       },
-      stub: makeStub({
+      loadWorker: eventLoader({
         async queue() {
           return queueResult();
         },
@@ -786,7 +886,7 @@ test("handleQueuedDispatch rejects invalid JSON before handler dispatch", async 
       body: "{",
     }),
     scope,
-    stub: makeStub({
+    loadWorker: eventLoader({
       async queue() {
         throw new Error("must not dispatch");
       },

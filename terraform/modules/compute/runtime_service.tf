@@ -64,6 +64,7 @@ resource "aws_ecs_task_definition" "user_runtime" {
       ]
 
       environment = concat([
+        { name = "WORKERD_ISOLATE_MEMORY_MB", value = tostring(var.user_runtime_isolate_memory_mb) },
         { name = "WORKERD_SHUTDOWN_DELAY_MS", value = "10000" },
         { name = "REDIS_PROXY_URL", value = "http://127.0.0.1:7070" },
         local.log_level_env,

@@ -12,7 +12,7 @@ import {
 } from "runtime-bindings-proxy";
 import { contentTypeEssence, discardResponseBody } from "shared-respond";
 import { formatWorkerId, parseRuntimeLoadWorkerId } from "shared-worker-id";
-import { evictSiblings, recordLoadedWorker } from "runtime-state";
+import { BundleReadError, evictSiblings, getWorkerFromLoader } from "runtime-state";
 import {
   analyzeRuntimeMeta,
   injectRuntimeModulesForHostBindings,
@@ -160,6 +160,12 @@ export function wrapWorkerCodeForHostBindings(
   );
 }
 
+/** @param {unknown} err */
+function bundleReadError(err) {
+  if (err instanceof RedisProxyRedirectError) return err;
+  return new BundleReadError(err instanceof Error ? err.message : "Redis proxy runtime load failed", { cause: err });
+}
+
 /** @param {Record<string, unknown>} env @param {string} ns @param {string} worker @param {string} version */
 async function loadViaProxy(env, ns, worker, version) {
   const url = proxyEndpoint(
@@ -175,16 +181,25 @@ async function loadViaProxy(env, ns, worker, version) {
   try {
     const res = await proxyFetch(url, { signal: controller.signal }, env, {
       failurePrefix: "Redis proxy runtime load",
+      transportError: bundleReadError,
+      statusError(status) {
+        const message = `Redis proxy runtime load failed with ${status}`;
+        // The proxy authenticates the host, not the tenant, before reading the bundle.
+        return status === 401 || status === 429 || status >= 500
+          ? new BundleReadError(message)
+          : new Error(message);
+      },
     });
     const contentType = res.headers.get("content-type") || "";
     if (!runtimeLoadContentTypeMatches(contentType)) {
       await discardResponseBody(res);
       throw new Error(`Redis proxy runtime load returned unsupported content-type ${contentType || "<missing>"}`);
     }
-    return decodeRuntimeLoadPayload(await res.arrayBuffer());
+    const buffer = await res.arrayBuffer().catch((err) => { throw bundleReadError(err); });
+    return decodeRuntimeLoadPayload(buffer);
   } catch (err) {
     if (controller.signal.aborted) {
-      throw new Error(`Redis proxy runtime load timed out after ${REDIS_PROXY_LOAD_TIMEOUT_MS}ms`, {
+      throw new BundleReadError(`Redis proxy runtime load timed out after ${REDIS_PROXY_LOAD_TIMEOUT_MS}ms`, {
         cause: err,
       });
     }
@@ -294,6 +309,7 @@ export function createLoaderCallback({ requestId, env, ctx, ns, worker, version,
  *   requestId: string | null,
  *   env: RuntimeLoaderEnv & { LOADER: { get(id: string, factory: () => Promise<WorkerCodeShape>): TStub } },
  *   ctx: { waitUntil(promise: Promise<unknown>): void },
+ *   signal?: AbortSignal,
  *   ns: string,
  *   worker: string,
  *   version: string,
@@ -302,12 +318,13 @@ export function createLoaderCallback({ requestId, env, ctx, ns, worker, version,
  *   log?: ((level: string, event: string, fields?: Record<string, unknown>) => void) | null,
  *   evictOnLoad?: boolean,
  * }} options
- * @returns {{ workerId: string, stub: TStub }}
+ * @returns {Promise<{ workerId: string, stub: TStub, keepStartupAlive(): void, rpcSucceeded(): void, loadFailure: () => import("runtime-state").BundleFailure | null }>}
  */
 export function getLoadedWorkerStub({
   requestId,
   env,
   ctx,
+  signal,
   ns,
   worker,
   version,
@@ -327,16 +344,8 @@ export function getLoadedWorkerStub({
     metrics,
     log,
   });
-  const stub = env.LOADER.get(workerId, async () => {
-    const code = await baseCallback();
-    recordLoadedWorker(workerId);
-    if (evictOnLoad) {
-      ctx.waitUntil(
-        evictSiblings({ env, workerId, log })
-          .catch(() => {})
-      );
-    }
-    return code;
+  return getWorkerFromLoader(env.LOADER, workerId, baseCallback, ctx, {
+    signal,
+    onLoaded: evictOnLoad ? () => evictSiblings({ env, workerId, log }) : undefined,
   });
-  return { workerId, stub };
 }

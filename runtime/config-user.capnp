@@ -41,6 +41,9 @@ const config :Workerd.Config = (
 );
 
 const loaderWorker :Workerd.Worker = (
+  # Only the LOADER binding inherits the user-runtime process memory default.
+  # Pin every static Worker in this config (including local fixtures) to V8.
+  limits = (memoryMb = 0),
   modules = [
     (name = "worker", esModule = embed "index.js"),
     (name = "runtime-internal", esModule = embed "internal.js"),
@@ -135,11 +138,13 @@ const loaderWorker :Workerd.Worker = (
   # Fetcher stubs returned by workerLoader.get(). enable_request_signal lets
   # binding-scoped host readers observe caller disconnects. Service RPC must
   # deserialize redirect-error Requests and reserialize explicit AbortSignals.
+  # Workflow deadlines dispose the loader host's pending run() RPC.
   # Use web timers for host deadlines beyond Node's signed 32-bit delay limit.
   # These host flags do not change loaded workers' compatibility settings.
   compatibilityFlags = [
     "nodejs_compat", "no_nodejs_global_timers", "service_binding_extra_handlers",
-    "enable_request_signal", "fetch_redirect_error", "enable_abortsignal_rpc"
+    "enable_request_signal", "fetch_redirect_error", "enable_abortsignal_rpc",
+    "rpc_dispose_cancels_call"
   ],
   globalOutbound = "internal-network",
   bindings = [
@@ -175,6 +180,7 @@ const loaderWorker :Workerd.Worker = (
 );
 
 const tailWorker :Workerd.Worker = (
+  limits = (memoryMb = 0),
   modules = [
     (name = "worker", esModule = embed "tail-worker.js"),
     (name = "hex.js", esModule = embed "../shared/hex.js"),

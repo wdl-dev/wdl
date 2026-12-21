@@ -40,6 +40,7 @@ import {
   WORKFLOW_INFRASTRUCTURE_REPORT_ORIGIN,
 } from "runtime-infrastructure-error";
 import { WORKFLOW_INFRASTRUCTURE_REPORTER_PROP } from "runtime-load-module-rewrite";
+import { BUNDLE_LOAD_FAILURE_MESSAGE } from "runtime-load-wrapper-generate";
 
 const WORKFLOW_INFRASTRUCTURE_REPORT_ID_PROP =
   `${WORKFLOW_INFRASTRUCTURE_REPORTER_PROP}Id`;
@@ -48,13 +49,16 @@ const WORKFLOW_INFRASTRUCTURE_REPORT_FAILURE_PREFIX =
 
 /**
  * @typedef {{ respond(response: Response): Response, markError(err: unknown): void, requestId: string }} DispatchScope
- * @typedef {{ fetch(request: Request): Promise<Response>, scheduled?(controller: unknown): Promise<unknown>, queue?(queueName: string, messages: unknown[]): Promise<unknown>, run?(event: unknown, step: unknown): Promise<unknown> }} LoadedEntrypoint
+ * @typedef {{ fetch(request: Request): Promise<Response>, scheduled?(controller: unknown): Promise<unknown>, queue?(queueName: string, messages: unknown[]): Promise<unknown>, run?(event: unknown, step: unknown): Promise<unknown> & Disposable }} LoadedEntrypoint
  * @typedef {{ getEntrypoint(name?: string, options?: { props?: Record<string, unknown> }): LoadedEntrypoint }} LoadedWorkerStub
  * @typedef {{ namespace: string, workerName: string, workerId: string, requestId: string | null }} RuntimeIdentity
  * @typedef {{ waitUntil?(promise: Promise<unknown>): void, exports?: unknown }} RuntimeCtx
  * @typedef {{ WORKFLOWS_BACKEND?: { fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> } | null, WDL_INTERNAL_AUTH_TOKEN?: unknown, [key: string]: unknown }} RuntimeEnv
  * @typedef {{ ns: string, worker: string, frozenVersion: string, workflowName: string, workflowKey: string, className: string, instanceId: string, generation: number, runToken: string, createdAtMs: number, dispatchDeadlineMs: number, event: unknown }} WorkflowRunDispatch
- * @typedef {{ request: Request, stub: LoadedWorkerStub, scope: DispatchScope, env: RuntimeEnv, ctx: RuntimeCtx, identity: RuntimeIdentity }} WorkerDispatchArgs
+ * @typedef {() => import("runtime-state").BundleFailure | null} LoadFailure
+ * @typedef {{ request: Request, scope: DispatchScope, env: RuntimeEnv, ctx: RuntimeCtx, identity: RuntimeIdentity }} WorkerDispatchArgs
+ * @typedef {{ stub: LoadedWorkerStub, keepStartupAlive(): void, loadFailure: LoadFailure }} InternalWorker
+ * @typedef {() => Promise<InternalWorker>} LoadWorker
  */
 
 const SMALL_DISPATCH_JSON_BODY_BYTES = 256 * 1024;
@@ -93,23 +97,23 @@ function assertWorkflowDispatchDeadline(deadlineMs, diagnostic) {
 }
 
 /**
- * @template T
- * @param {() => T | Promise<T>} invoke
+ * @param {Promise<unknown> & Disposable} call
  * @param {number} deadlineMs
- * @returns {Promise<T>}
  */
-async function runWorkflowBeforeDeadline(invoke, deadlineMs) {
-  /** @type {ReturnType<typeof setTimeout> | undefined} */
-  let timeout;
-  const deadline = new Promise((_, reject) => {
-    timeout = setTimeout(() => reject(workflowInfrastructureError(
+async function runWorkflowBeforeDeadline(call, deadlineMs) {
+  const deadline = Promise.withResolvers();
+  const timeout = setTimeout(() => {
+    // Keep the deadline authoritative even if disposal rejects the native
+    // call with AbortError or the RPC session has already closed.
+    deadline.reject(workflowInfrastructureError(
       "Workflow dispatch deadline expired before terminal outcome"
-    )), Math.max(0, deadlineMs - Date.now()));
-  });
+    ));
+    try { call[Symbol.dispose](); } catch {}
+  }, Math.max(0, deadlineMs - Date.now()));
   try {
-    return await Promise.race([invoke(), deadline]);
+    return await Promise.race([call, deadline.promise]);
   } finally {
-    if (timeout !== undefined) clearTimeout(timeout);
+    clearTimeout(timeout);
   }
 }
 
@@ -274,14 +278,15 @@ function workflowTailFields(run) {
   };
 }
 
-/** @param {WorkerDispatchArgs} args */
-export async function handleFetchDispatch({ request, stub, scope, env, ctx, identity }) {
-  const tail = startTailEnvelope({
-    env, ctx, identity,
-    event: "worker_fetch",
-    fields: () => fetchTailFields(request),
-  });
+/** @param {WorkerDispatchArgs & { stub: LoadedWorkerStub, keepStartupAlive(): void }} args */
+export async function handleFetchDispatch({ request, stub, keepStartupAlive, scope, env, ctx, identity }) {
+  let tail;
   try {
+    tail = startTailEnvelope({
+      env, ctx, identity,
+      event: "worker_fetch",
+      fields: () => fetchTailFields(request),
+    });
     const response = await stub.getEntrypoint().fetch(request);
     tail.finish({
       outcome: "ok",
@@ -289,8 +294,9 @@ export async function handleFetchDispatch({ request, stub, scope, env, ctx, iden
     });
     return scope.respond(response);
   } catch (err) {
+    keepStartupAlive();
     scope.markError(err);
-    tail.finishError(err);
+    tail?.finishError(err);
     return scope.respond(internalErrorResponse(502, "runtime_error", "Runtime error", scope.requestId));
   }
 }
@@ -321,8 +327,8 @@ export async function readWorkflowNotifyDispatch(request) {
   }
 }
 
-/** @param {{ run: WorkflowRunDispatch, stub: LoadedWorkerStub, scope: DispatchScope, env: RuntimeEnv, ctx: RuntimeCtx, identity: RuntimeIdentity }} args */
-export async function handleWorkflowRunDispatch({ run, stub, scope, env, ctx, identity }) {
+/** @param {{ run: WorkflowRunDispatch, loadWorker: LoadWorker, scope: DispatchScope, env: RuntimeEnv, ctx: RuntimeCtx, identity: RuntimeIdentity }} args */
+export async function handleWorkflowRunDispatch({ run, loadWorker, scope, env, ctx, identity }) {
   const startedAt = Date.now();
   const siblingSettleDeadlineMs = run.dispatchDeadlineMs - WORKFLOW_DISPATCH_RESPONSE_HEADROOM_MS;
   const fields = workflowTailFields(run);
@@ -333,12 +339,14 @@ export async function handleWorkflowRunDispatch({ run, stub, scope, env, ctx, id
     fields,
   });
   const infrastructureReport = beginWorkflowInfrastructureReport();
+  /** @type {InternalWorker | null} */
+  let worker = null;
   /** @type {ReturnType<typeof createStepController> | null} */
   let step = null;
   /** @param {unknown} error */
   const finishInfrastructureFailure = (error) => {
     const durationMs = Date.now() - startedAt;
-    scope.markError(workflowInfrastructureLogError(error));
+    scope.markError(isWorkflowInfrastructureError(error) ? workflowInfrastructureLogError(error) : error);
     emitRuntimeTailEvent({
       env, ctx, identity,
       event: "worker_workflow",
@@ -379,7 +387,9 @@ export async function handleWorkflowRunDispatch({ run, stub, scope, env, ctx, id
     const reporter = runtimeExports.WorkflowInfrastructureReporter({
       props: { reportId: infrastructureReport.id },
     });
-    const entry = stub.getEntrypoint(run.className, {
+    worker = await loadWorker();
+    assertWorkflowDispatchDeadline(run.dispatchDeadlineMs, "Workflow dispatch deadline expired during worker lookup");
+    const entry = worker.stub.getEntrypoint(run.className, {
       props: {
         [WORKFLOW_INFRASTRUCTURE_REPORTER_PROP]: reporter,
         [WORKFLOW_INFRASTRUCTURE_REPORT_ID_PROP]: infrastructureReport.id,
@@ -400,10 +410,10 @@ export async function handleWorkflowRunDispatch({ run, stub, scope, env, ctx, id
       run.dispatchDeadlineMs,
       "Workflow dispatch deadline expired before tenant execution"
     );
-    // Workerd RPC callables are receiver-independent. Binding the dynamic
-    // entrypoint as `this` attempts to transfer that entrypoint over JSRPC.
+    // Call the receiver-independent method directly: an async wrapper would
+    // replace the native RPC promise and drop its disposer.
     const output = await runWorkflowBeforeDeadline(
-      () => runEntrypoint(run.event, stepController.facade),
+      runEntrypoint(run.event, stepController.facade),
       run.dispatchDeadlineMs
     );
     step.closeForRunReturn();
@@ -441,10 +451,20 @@ export async function handleWorkflowRunDispatch({ run, stub, scope, env, ctx, id
     });
     return scope.respond(response);
   } catch (err) {
-    let caught = err;
+    if (!worker) return finishInfrastructureFailure(err);
+    // Only the host factory knows whether a missing class came from the
+    // cleanup worker. Never infer a retry from a tenant-controlled exception.
+    const failure = worker.loadFailure();
+    if (failure === "unavailable") {
+      return finishInfrastructureFailure(workflowInfrastructureError("Workflow bundle read failed"));
+    }
+    let caught = failure ? new Error(BUNDLE_LOAD_FAILURE_MESSAGE) : err;
     const caughtSuspended = Boolean(
       step?.isSuspended() && isWorkflowSuspensionSignal(caught)
     );
+    // A deadline or a synchronous dispatch failure can return a response
+    // before the native loader has called back. Suspension proves delivery.
+    if (!caughtSuspended) worker.keepStartupAlive();
     if (step?.hasInFlightSteps()) {
       const caughtTrackedStepFailure = step.isTrackedStepFailure(caught);
       if (caughtSuspended || caughtTrackedStepFailure) {
@@ -555,26 +575,48 @@ export async function handleWorkflowRunDispatch({ run, stub, scope, env, ctx, id
   }
 }
 
-/** @param {{ notify: unknown, stub: LoadedWorkerStub, scope: DispatchScope }} args */
-export async function handleWorkflowNotifyDispatch({ notify, stub, scope }) {
+/** @param {{ notify: unknown, loadWorker: LoadWorker, scope: DispatchScope }} args */
+export async function handleWorkflowNotifyDispatch({ notify, loadWorker, scope }) {
+  let worker;
   try {
-    const response = await stub.getEntrypoint("__WdlWorkflowNotify__").fetch(new Request("https://runtime.local/internal/workflows/notify", {
+    const request = new Request("https://runtime.local/internal/workflows/notify", {
       method: "POST",
       headers: { "content-type": "application/json", "x-request-id": scope.requestId },
       body: JSON.stringify(notify),
-    }));
+    });
+    worker = await loadWorker();
+    const response = await worker.stub.getEntrypoint("__WdlWorkflowNotify__").fetch(request);
     if (!response.ok) {
       return scope.respond(jsonError(502, "workflow_callback_failed", "Workflow callback failed"));
     }
     return scope.respond(new Response(null, { status: 204 }));
   } catch (err) {
+    worker?.keepStartupAlive();
     scope.markError(err);
     return scope.respond(internalErrorResponse(502, "workflow_callback_failed", "Workflow callback failed", scope.requestId));
   }
 }
 
-/** @param {WorkerDispatchArgs} args */
-export async function handleScheduledDispatch({ request, stub, scope, env, ctx, identity }) {
+/**
+ * @param {DispatchScope} scope
+ * @param {ReturnType<typeof startTailEnvelope>} tail
+ * @param {ReturnType<LoadFailure>} loadFailure
+ * @param {unknown} [error]
+ */
+function finishEventFailure(scope, tail, loadFailure, error) {
+  // Lookup diagnostics belong in the host log, never in the tail or response.
+  scope.markError(loadFailure && error === undefined ? new Error(BUNDLE_LOAD_FAILURE_MESSAGE) : error);
+  const result = {
+    outcome: "error",
+    error: loadFailure ? BUNDLE_LOAD_FAILURE_MESSAGE : errorMessage(error),
+    ...(loadFailure ? { error_code: "worker_load_failed" } : {}),
+  };
+  const durationMs = tail.finish(result);
+  return scope.respond(jsonResponse(200, { ...result, duration_ms: durationMs }));
+}
+
+/** @param {WorkerDispatchArgs & { loadWorker: LoadWorker }} args */
+export async function handleScheduledDispatch({ request, loadWorker, scope, env, ctx, identity }) {
   const parsed = await readJsonBody(request, SMALL_DISPATCH_JSON_BODY_BYTES);
   if (parsed.response) return scope.respond(parsed.response);
 
@@ -590,9 +632,11 @@ export async function handleScheduledDispatch({ request, stub, scope, env, ctx, 
     event: "worker_scheduled",
     fields: scheduledTailFields(scheduled),
   });
+  let worker;
   let failure;
   try {
-    const entry = stub.getEntrypoint();
+    worker = await loadWorker();
+    const entry = worker.stub.getEntrypoint();
     if (typeof entry.scheduled !== "function") {
       throw new Error("worker does not expose scheduled()");
     }
@@ -606,17 +650,15 @@ export async function handleScheduledDispatch({ request, stub, scope, env, ctx, 
     }
     failure = error ?? (outcome === "exception" ? "scheduled handler threw" : `scheduled handler failed: ${outcome}`);
   } catch (err) {
+    worker?.keepStartupAlive();
     failure = err;
   }
   // Never turn a failed cron event into a transient HTTP error that invites retries.
-  scope.markError(failure);
-  const message = errorMessage(failure);
-  const durationMs = tail.finish({ outcome: "error", error: message });
-  return scope.respond(jsonResponse(200, { outcome: "error", error: message, duration_ms: durationMs }));
+  return finishEventFailure(scope, tail, worker ? worker.loadFailure() : "unavailable", failure);
 }
 
-/** @param {WorkerDispatchArgs} args */
-export async function handleQueuedDispatch({ request, stub, scope, env, ctx, identity }) {
+/** @param {WorkerDispatchArgs & { loadWorker: LoadWorker }} args */
+export async function handleQueuedDispatch({ request, loadWorker, scope, env, ctx, identity }) {
   const parsed = await readJsonBody(request, QUEUE_DISPATCH_JSON_BODY_BYTES);
   if (parsed.response) return scope.respond(parsed.response);
 
@@ -645,36 +687,32 @@ export async function handleQueuedDispatch({ request, stub, scope, env, ctx, ide
     event: "worker_queue",
     fields: queueTailFields(queued, decoded.length),
   });
+  let worker;
   try {
-    const entry = stub.getEntrypoint();
+    worker = await loadWorker();
+    const entry = worker.stub.getEntrypoint();
     if (typeof entry.queue !== "function") {
       throw new Error("worker does not expose queue()");
     }
     const resp = await entry.queue(queued.queueName, decoded);
+    const loadError = worker.loadFailure();
+    if (loadError) return finishEventFailure(scope, tail, loadError);
     const result = queueDispatchResult(resp);
-    const handlerFailed = result.outcome === "exception";
-    const message = "queue handler threw";
-    if (handlerFailed) scope.markError(message);
-    const durationMs = tail.finish({
-      outcome: handlerFailed ? "error" : "ok",
-      ...(handlerFailed ? { error: message } : {}),
-    });
+    // Native dispatch can resolve with a failed handler (including exceededMemory).
+    // Keep the inner outcome intact so Scheduler can classify the whole batch.
+    let failure;
+    if (result.outcome !== "ok") {
+      failure = result.outcome === "exception" ? "queue handler threw" : `queue handler failed: ${result.outcome}`;
+      scope.markError(failure);
+    }
+    const durationMs = tail.finish(failure ? { outcome: "error", error: failure } : { outcome: "ok" });
     return scope.respond(jsonResponse(200, {
       outcome: "ok",
       result,
       duration_ms: durationMs,
     }));
   } catch (err) {
-    scope.markError(err);
-    const message = errorMessage(err);
-    const durationMs = tail.finish({
-      outcome: "error",
-      error: message,
-    });
-    return scope.respond(jsonResponse(200, {
-      outcome: "error",
-      error: message,
-      duration_ms: durationMs,
-    }));
+    worker?.keepStartupAlive();
+    return finishEventFailure(scope, tail, worker ? worker.loadFailure() : "unavailable", err);
   }
 }

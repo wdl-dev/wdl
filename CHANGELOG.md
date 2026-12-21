@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Added an opt-in per-isolate memory limit for dynamic Workers in `user-runtime` (off by default).
+- Scheduler now records `outcome=error` in the `queue_batch_duration_ms` metric and `queue_batch_dispatched` log for handler exceptions and `exceededMemory`, even when the dispatch envelope reports `ok`. Retry and DLQ policies are unchanged.
+- Fixed historical Worker eviction after a native unload so pinned calls and rollbacks can reload the same version. Transient bundle read failures no longer require a Runtime restart.
+- Workflows retry transient bundle read failures instead of failing the instance. Cron and Queue report bundle load failures separately from handler exceptions without changing delivery policy.
+- Runtime now attempts to cancel a pending Workflow `run()` RPC at its dispatch deadline, including while the Worker is still loading. Timeouts remain retryable and do not roll back side effects.
+
 ## wdl.20261216.1 - 2026-12-18
 
 - Updated workerd and Workers types to `1.20261216.1` and `5.20261216.1`, including facet teardown fixes and native `QuotaExceededError` support. Maximum compatibility date: `2026-12-30` (future UTC dates still rejected).

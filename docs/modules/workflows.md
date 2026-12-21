@@ -393,6 +393,14 @@ Runtime validates every dispatched `frozenVersion` with the same positive
 JavaScript-safe-integer version parser used by bundle keys; malformed persisted tags
 fail before worker loading.
 
+Runtime returns `503 workflow_backend_unavailable` if Worker lookup fails,
+cleanup of a failed load is still pending or the frozen bundle read exhausts
+local retries on a transport error, timeout, interrupted body, or proxy HTTP
+401, 429 or 5xx. The proxy authenticates Runtime, not the tenant. Workflows releases
+the claim for a later tick. Only the host loader can identify this failure. Invalid
+bundle metadata, a missing Workflow class and tenant module initialization errors do
+not qualify for this retry.
+
 Scheduling is hint-based but state-authoritative:
 
 1. `create`, `resume`, `restart`, and event delivery add an immediate token to
@@ -424,18 +432,25 @@ Scheduling is hint-based but state-authoritative:
    durable step commit.
    Workflows computes and sends the absolute deadline before request serialization, so
    transport, queueing, body parsing, tenant execution, and sibling settlement consume
-   the same budget. Runtime rejects an already-expired budget before acquiring the
-   tenant entrypoint, races the root run Promise against the deadline, and rejects a
-   completed, failed, or suspended outcome that settles or finishes response construction
-   after the deadline. It applies the remaining budget and a 32 MiB cap while reading
-   every authoritative Workflows backend response;
-   canonical identity-encoded `Content-Length` responses fill one exact buffer. A direct
-   host KV read infrastructure Error that escapes `run()` or a step callback with the
-   same identity reports a retryable dispatch failure only when its recorded source
-   capability belongs to the current Workflow env. A step callback report is observed
-   before its error can be committed; catching the rejected `step.do()` in outer `run()`
-   cannot convert it back to success. Errors caught inside the relevant boundary and
-   converted to a fallback are ordinary Workflow results.
+   the same budget. Runtime checks the deadline before and after Worker lookup and
+   again before issuing the `run()` RPC. If the budget expires during lookup,
+   Runtime keeps startup alive and returns 503 without sending the RPC.
+   Obtaining a stub does not mean native startup is complete. If the root `run()`
+   RPC is still pending when the dispatch timer fires, Runtime attempts to cancel
+   that call and returns the same retryable 503. This can prevent a queued call
+   from starting after a cold load. It does not guarantee that running code stops:
+   request teardown can skip `finally`, while tenant `waitUntil()` tasks can keep
+   execution alive. Cancellation does not undo committed steps or external writes.
+   Runtime still rejects a completed, failed, or suspended outcome that settles or
+   finishes response construction after the deadline. It applies the remaining
+   budget and a 32 MiB cap while reading every authoritative Workflows backend
+   response; canonical identity-encoded `Content-Length` responses fill one exact
+   buffer. A direct host KV read infrastructure Error that escapes `run()` or a step
+   callback with the same identity reports a retryable dispatch failure only when
+   its recorded source capability belongs to the current Workflow env. Runtime
+   observes a step callback report before committing its error. Catching the rejected
+   `step.do()` in outer `run()` cannot convert it back to success. Errors caught inside
+   the relevant boundary and converted to a fallback are ordinary Workflow results.
    Deterministic step, fence, payload, and persisted-state errors remain terminal. A
    missing or unknown Runtime outcome, or a terminal variant missing its required
    payload field, is also a protocol error rather than an implicit failure result.

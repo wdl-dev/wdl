@@ -13,10 +13,8 @@ export function gatewayWorkerId(namespace, worker, version) {
   return formatWorkerId({ namespace, worker, version });
 }
 
-// Unique suffix per node process: workerd's workerLoader caches failed
-// loads by worker id, so if a prior test run tried to load ns:name:v1 and
-// the bundle wasn't there (race / interrupt), the failure sticks until the
-// runtime isolate restarts. Fresh suffix per run = fresh ids = no poisoning.
+// Redis reset does not clear native isolates or tenant module startup errors.
+// A fresh suffix prevents a later test run from reusing the same worker ids.
 const RUN_SUFFIX = Date.now().toString(36);
 let nsCounter = 0;
 /** @param {string} prefix */

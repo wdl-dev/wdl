@@ -23,6 +23,9 @@ alb_security_group_id  = "sg-xxxxxxxxxxxxxxxxx"
 d1_test_hooks_enabled = false
 do_prevent_eviction   = true
 
+# Dynamic user Workers only. Start a trial at 256 MiB; 0 disables the limit.
+user_runtime_isolate_memory_mb = 0
+
 # Defaults to one; set to zero alongside the other service counts for full-stop
 # maintenance, then restore it before reopening control-plane traffic.
 system_runtime_desired_count = 1

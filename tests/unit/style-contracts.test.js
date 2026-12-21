@@ -1094,15 +1094,18 @@ test("Queue Runtime outcomes share one JS and Rust fixture", () => {
   const contract = /** @type {{
    *   outerOutcomes: Record<string, unknown>,
    *   innerOutcomes: Record<string, unknown>,
+   *   loadFailureCode: string,
    *   requiredResultFields: unknown[],
    * }} */ (readRepositoryJson(fixture));
   assert.deepEqual(Object.keys(contract).sort(), [
     "innerOutcomes",
+    "loadFailureCode",
     "outerOutcomes",
     "requiredResultFields",
   ]);
   assert.deepEqual(Object.keys(contract.outerOutcomes).sort(), ["error", "ok"]);
-  assert.deepEqual(Object.keys(contract.innerOutcomes).sort(), ["exception", "ok"]);
+  assert.equal(typeof contract.loadFailureCode, "string");
+  assert.deepEqual(Object.keys(contract.innerOutcomes).sort(), ["exceededMemory", "exception", "ok"]);
   for (const outcome of [
     ...Object.values(contract.outerOutcomes),
     ...Object.values(contract.innerOutcomes),
@@ -2767,6 +2770,56 @@ test("workerd experimental process access stays limited to workerLoader tiers", 
   }
 });
 
+test("only the dynamic user loader inherits workerd's process memory default", () => {
+  // An omitted limits block and an explicit zero have different serve-time behavior.
+  for (const [file, names] of /** @type {[string, string[]][]} */ ([
+    ["runtime/config-user.capnp", ["loaderWorker", "tailWorker"]],
+    ["test-workers/ai-provider/config.capnp", ["providerWorker"]],
+  ])) {
+    const source = withoutCapnpLineComments(readRepoFile(file));
+    for (const name of names) {
+      const block = source.match(new RegExp(`const ${name}[^=]*= \\(([\\s\\S]*?)\\n\\);`))?.[1];
+      assert.ok(block, `${file}: ${name}`);
+      assert.match(block, /^\s*limits\s*=\s*\(\s*memoryMb\s*=\s*0\s*\)/m, name);
+      if (name === "loaderWorker") {
+        assert.match(block, /name\s*=\s*"LOADER",\s*workerLoader\s*=\s*\(id\s*=\s*"dynamic"\)/);
+      }
+    }
+  }
+});
+
+test("user isolate limits default off and stay out of shared workerd environments", () => {
+  const key = "WORKERD_ISOLATE_MEMORY_MB";
+  const [document] = yamlDocuments("docker-compose.yml");
+  const services = /** @type {Record<string, any>} */ (document.toJS().services);
+  assert.equal(services["user-runtime"].environment[key], "${USER_RUNTIME_ISOLATE_MEMORY_MB-0}");
+  for (const [service, config] of Object.entries(services)) {
+    if (service !== "user-runtime") assert.equal(config.environment?.[key], undefined, service);
+  }
+
+  const kube = "deploy/kubernetes";
+  const runtime = yamlDocuments(`${kube}/base/user-runtime.yaml`)
+    .map((doc) => doc.toJS()).find((resource) => resource.kind === "Deployment");
+  const containers = /** @type {Record<string, any>[]} */ (runtime.spec.template.spec.containers);
+  const worker = containers.find((entry) => entry.name === "user-runtime");
+  assert.deepEqual(worker?.env.filter((/** @type {any} */ item) => item.name === key), [{ name: key, value: "0" }]);
+  for (const file of [
+    "base/kustomization.yaml", "overlays/local/kustomization.yaml",
+    "base/gateway.yaml", "base/system-runtime.yaml", "base/do-runtime.yaml", "base/d1-runtime.yaml",
+  ]) {
+    assert.equal(readRepoFile(`${kube}/${file}`).includes(key), false, file);
+  }
+
+  assert.match(readRepoFile("terraform/variables.tf"), /variable "user_runtime_isolate_memory_mb"\s*\{[^}]*default\s*=\s*0\b/);
+  assert.match(readRepoFile("terraform/main.tf"), /user_runtime_isolate_memory_mb\s*=\s*var\.user_runtime_isolate_memory_mb/);
+  const compute = "terraform/modules/compute";
+  const service = readRepoFile(`${compute}/runtime_service.tf`);
+  assert.match(service, /name = "WORKERD_ISOLATE_MEMORY_MB", value = tostring\(var\.user_runtime_isolate_memory_mb\)/);
+  for (const file of ["locals", "gateway_service", "system_runtime_service", "d1_runtime_service", "do_runtime_service"]) {
+    assert.equal(readRepoFile(`${compute}/${file}.tf`).includes(key), false, file);
+  }
+});
+
 test("DO host actors default resident with an explicit eviction deployment path", () => {
   const config = withoutLineComments(readRepoFile("do-runtime/config.capnp"));
   const compile = withoutLineComments(readRepoFile("scripts/compile-workerd-configs.js"));
@@ -3701,6 +3754,9 @@ test("static hosts preserve long deadlines and relay opted-in Service RPC values
       assert.ok(flagsSource, `${file}: ${worker} flags`);
       const flags = JSON.parse(flagsSource);
       assert.ok(flags.includes("no_nodejs_global_timers"), `${file}: ${worker} needs web timers`);
+      if (worker === "loaderWorker") {
+        assert.ok(flags.includes("rpc_dispose_cancels_call"), `${file}: Workflow run timeout must cancel pending RPC`);
+      }
       if (worker === "controlWorker") continue;
       // Binding hosts observe disconnects and act as both RPC receivers and senders.
       for (const flag of ["enable_request_signal", "fetch_redirect_error", "enable_abortsignal_rpc"]) {

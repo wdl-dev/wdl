@@ -4,9 +4,11 @@
     "ok": "ok"
   },
   "innerOutcomes": {
+    "exceededMemory": "exceededMemory",
     "exception": "exception",
     "ok": "ok"
   },
+  "loadFailureCode": "worker_load_failed",
   "requiredResultFields": [
     "ackAll",
     "explicitAcks",

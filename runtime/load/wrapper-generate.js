@@ -1,9 +1,22 @@
-const WDL_ABORT_SHIM_SOURCE = `// Reserved name (WDL_RESERVED_ENTRYPOINT_RE) — control rejects user
-// [[exports]] / [[services]] matches; implicit user exports collide
-// silently via the export-* shadow rule.
+const WDL_ABORT_SHIM_SOURCE = `// Reserved name (WDL_RESERVED_ENTRYPOINT_RE) shadows tenant re-exports.
 export class __WdlAbort__ extends WorkerEntrypoint {
+  ready() {}
   abort(reason) {
     abortIsolate(reason ?? "wdl-evict");
+  }
+}`;
+
+export const BUNDLE_LOAD_FAILURE_MESSAGE = "Worker bundle could not be loaded";
+
+// Reject before default fetch or RPC dispatch. Otherwise workerd tries the
+// disabled global outbound for fetch, or reports a missing RPC method.
+export const EVICTION_MODULE_SOURCE = `import { WorkerEntrypoint, abortIsolate } from "cloudflare:workers";
+${WDL_ABORT_SHIM_SOURCE}
+
+export default class extends WorkerEntrypoint {
+  constructor(...args) {
+    super(...args);
+    throw new Error(${JSON.stringify(BUNDLE_LOAD_FAILURE_MESSAGE)});
   }
 }`;
 

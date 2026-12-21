@@ -98,6 +98,7 @@ Targeted local integration is still useful before pushing a PR:
 | Gateway/admin routing or auth | `tests/integration/gateway.test.js`, `tests/integration/auth-worker.test.js`, or the integration file that tests the touched route |
 | Deploy, promote, delete, lifecycle, or S3 cleanup | deploy/delete/control lifecycle integration files that cover the changed path |
 | Runtime binding metadata or facade behavior | the binding's focused integration file plus runtime/load unit tests |
+| Dynamic Worker loading, eviction or isolate memory limits | `tests/unit/runtime-eviction.test.js` and `tests/integration/runtime-eviction.test.js`; the latter covers caller cancellation, Redis proxy recovery, pinned calls and rollback, and runs the 256 MiB opt-in in a separate user-runtime container with `workerd serve` |
 | AI binding, provider resolution, streaming, or WebSockets | `tests/integration/ai-binding.test.js`, the AI host/client unit suites, and `cargo test --locked -p redis-proxy ai::` |
 | D1 or DO owner/state behavior | the focused D1/DO integration file, including multi-runtime profile tests when ownership changes |
 | DO actor residency or workerd eviction behavior | `tests/integration/durable-objects-eviction.test.js`; it verifies the default `true` and explicit `false` selections, exercises eviction and a multi-runtime owner round trip, then restores the resident default |
@@ -190,6 +191,9 @@ release; Gateway verifies Blob frames.
 Request RPC round trips preserve explicit signals through user, system and DO hosts.
 Live cancellation waits for the receiver to register its listener. Disposal tests
 hold the target behind an explicit release gate rather than a timing window.
+The loader fixture in `runtime-eviction.test.js` blocks a cold Workflow load
+until Runtime returns 503 and the pending native `run()` rejects with `AbortError`.
+It then checks that a retry reuses that load and is the first call to run.
 The stream tests verify byte-stream terminal-state reentry across completed request
 contexts without enabling experimental stream implementations.
 An abort after a response body starts being pulled must reject that read while a
