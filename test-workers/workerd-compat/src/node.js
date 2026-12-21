@@ -4,7 +4,7 @@ import {
   diffieHellman, generateKeyPairSync, KeyObject,
 } from "node:crypto";
 import { Buffer } from "node:buffer";
-import { channel } from "node:diagnostics_channel";
+import { channel, tracingChannel, unsubscribe } from "node:diagnostics_channel";
 import { BoundSocket, Server } from "node:net";
 import { domainToASCII, domainToUnicode, fileURLToPathBuffer, format } from "node:url";
 import { isStringOneByteRepresentation } from "node:v8";
@@ -77,9 +77,26 @@ function urlProbe() {
 
 function nodeValuesProbe() {
   const id = Symbol("probe");
+  const named = channel("wdl");
+  const bySymbol = channel(id);
+  const callback = () => {};
+  named.subscribe(callback);
+  bySymbol.subscribe(callback);
+  const trace = tracingChannel("wdl.trace");
+  trace.subscribe({ start: callback, end: callback });
   return {
-    namedChannel: channel("wdl").name,
-    symbolPreserved: channel(id).name === id,
+    namedChannel: named.name,
+    symbolPreserved: bySymbol.name === id,
+    unsubscribe: {
+      channel: [named.unsubscribe(callback), named.unsubscribe(callback)],
+      module: [unsubscribe(id, callback), unsubscribe("wdl.missing", callback)],
+      tracing: [
+        trace.unsubscribe({ start: callback }),
+        // The missing start handler must not prevent removal of the end handler.
+        trace.unsubscribe({ start: callback, end: callback }),
+        trace.unsubscribe({ end: callback }),
+      ],
+    },
     oneByte: ["ascii", "\u00e9", "\u4e2d"].map((value) => isStringOneByteRepresentation(value)),
     callableServer: Server() instanceof Server,
   };

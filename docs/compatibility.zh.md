@@ -36,6 +36,8 @@ WDL 通常不保证 workerd 降级。作为 best-effort 参考，目标 binary �
 
 启用完整 Node process surface 后，`process.version` 和 `process.versions.node` 默认报告 Node `22.23.4`。Non-experimental 的 `nodejs_process_version_24` opt-in 改为报告 `24.22.2`，对应 negative flag 为 `no_nodejs_process_version_24`。它的默认启用日期是 `2026-11-24`。这些只是 compatibility identifier，不代表单独的 Node runtime，也不保证完整 Node 24 API。`node:crypto` 提供 `randomUUIDv7()`，`node:url.URLPattern` 与全局 `URLPattern` 是同一个构造器。被识别的 `node:net` read/write failure 提供 Node 风格的 `code`、`errno` 和 `syscall` 字段；未被识别的 failure 保留原平台错误。公开的 `cloudflare:sockets` error surface 不变。
 
+使用标准 URL 实现且启用 Node 兼容时，`URL` 构造器和 `href` setter 遇到无效 URL 会抛出 `TypeError`，带有 `code: "ERR_INVALID_URL"`、原始 `input` 和传入的 `base`（若有）。传给 `URLSearchParams` 的名称值对格式错误时，错误码为 `ERR_INVALID_TUPLE`。未启用 Node 兼容时仍为普通类型错误。`node:diagnostics_channel` 的 `unsubscribe()` 返回布尔值。Tracing channel 会移除所有匹配的 handler，但只要有一个未订阅就返回 false。
+
 Node 全局 timer 会把超过 `2^31 - 1` 毫秒的延迟缩短到 1 毫秒。Control 和 user、system、DO 静态宿主使用 Web timer，避免平台长时限提前到期。加载的 Worker 保留自己的 timer 设置。
 
 以下三个 Node 开关的默认生效日期均晚于 bundled workerd 支持的最大日期：
@@ -48,6 +50,8 @@ Node 文件系统调用中，向 `truncate` 或 `ftruncate` 传入负整数长�
 
 按路径调用的 `readFile` 和 `writeFile` 遵守打开文件时的 flag：`readFile` 使用 `w+` 可能截断文件，`writeFile` 使用 `r+` 要求文件已存在且会保留未覆盖的尾部。对于既没有长度头也没有传输编码头的请求体，`node:http` 服务端适配器会在 `IncomingMessage` 中标为 chunked。
 
+Node 文件系统操作会跟随中间目录的符号链接。`lstat` 仍检查路径末尾的链接本身，`readdir` 会跟随目录链接，`realpath` 会逐级解析符号链接，遇到悬空链接返回 `ENOENT`。只有路径段直接写出目录链接名，且之前没有 `**` 时，`glob` 才会进入该链接。
+
 Node stdio 在首次访问时使用上游 TypeScript 实现初始化，并在多次 write 之间缓冲不完整的行。WDL 不增加 eager initialization 或独立 stdio 实现；部署后的 Node probe 覆盖正常初始化和后续 request 复用。
 
 `ctx.tracing.withActiveSpan(span, callback, ...args)` 在指定 active span 下调用 callback，并原样返回结果，包括保持 Promise identity。Callback 返回或抛错后恢复 caller 的 active span，异步 continuation 则保留所选 span。它不会结束该 span，也不会为 WDL 增加 span export。
@@ -56,7 +60,7 @@ Node stdio 在首次访问时使用上游 TypeScript 实现初始化，并在多
 
 发布配置显式设置 `tracing = ()`，阻止环境变量自动开启原生导出。注入的非法 telemetry 配置仍可能阻止启动，详见 [telemetry 环境变量合同](modules/infra.zh.md#可观测性)。
 
-`spec_compliant_dispatch_exceptions` 是 non-experimental flag，允许在较早的合法 compatibility date 下显式 opt-in。它阻止 listener exception 从 `dispatchEvent()` 传播给 caller，并允许后续 listener 继续执行。它在 worker compatibility date 不早于 `2026-09-15` 且未显式禁用时默认启用，不会随日历日期自动切换。Bundled workerd 的最大日期为 `2026-12-30`，以锁定 tag 的 `maximum-compatibility-date.txt` 为准。Control 仍拒绝晚于当前 UTC 日期的值。WDL static worker 使用 `2026-04-24`，未显式启用该 flag。
+`spec_compliant_dispatch_exceptions` 是 non-experimental flag，允许在较早的合法 compatibility date 下显式 opt-in。它阻止 listener exception 从 `dispatchEvent()` 传播给 caller，并允许后续 listener 继续执行。它在 worker compatibility date 不早于 `2026-09-15` 且未显式禁用时默认启用，不会随日历日期自动切换。Bundled workerd 的最大日期为 `2026-12-31`，以锁定 tag 的 `maximum-compatibility-date.txt` 为准。Control 仍拒绝晚于当前 UTC 日期的值。WDL static worker 使用 `2026-04-24`，未显式启用该 flag。
 
 Incoming `Request.signal` 从 compatibility date `2026-11-17` 起默认启用，除非设置 `disable_request_signal`；更早日期需要 `enable_request_signal`。这不保证断线信号贯穿所有 proxy 或 wrapper。虽然上游也在该日期默认启用 `new_module_registry`，WDL 会为每个 loaded Worker 显式加入 `legacy_module_registry`，而不修改持久化 metadata。User-runtime、system-runtime 和 do-runtime 共用这一策略，因为注入的 main wrapper 无法保持 tenant `import.meta.main`。显式 `new_module_registry` 仍会被拒绝；其他按日期启用的行为不受影响。
 
@@ -78,7 +82,7 @@ WDL 拒绝实验性 `import_defer` flag。TypeScript 应在上传前编译；已
 
 `wasm_source_url_support` 在原生 Wasm stack frame 中保留 module path，包括传入结构化 live tail 的错误；未启用时 frame 使用匿名 `wasm://wasm/` URL。`temporal` 暴露原生 `Temporal` API。两者都是允许使用的 non-experimental 显式 opt-in，从 compatibility date `2026-12-01` 起默认启用；WDL static workers 均未启用。
 
-原生 `Response` constructor 的默认 `statusText` 是空字符串，并会立即拒绝 locked body stream。显式 status text 保持不变；HTTP status code 仍是 wire contract。
+原生 `Response` constructor 的默认 `statusText` 是空字符串，并会立即拒绝 locked body stream。不启用 `pedantic_wpt` 时显式状态文本也可以包含水平制表符，但不允许 CR 或 LF。HTTP status code 仍是 wire contract。
 
 `websocket_standard_url_and_extensions` 是允许使用的 non-experimental opt-in，没有 date default。它规范化绝对 URL、将 HTTP(S) 映射为 WS(S)，并在未协商 protocol/extension 时返回空字符串；相对 URL 仍不合法。原生 WebSocket 支持 Blob message、event-handler attribute 和 `bufferedAmount`；该计数既不是送达确认，也不是 Gateway 独立的 reconnect queue budget。
 
@@ -148,10 +152,11 @@ D1 和 Durable Object SQL `DEFAULT` expression 遵循 workerd 既有的 function
 | Surface | Status | 当前 WDL 立场 |
 |---|---|---|
 | Cache API / Cloudflare edge cache 语义 | Not supported | `caches.default` 不是 WDL 暴露的 stock workerd surface，WDL 也没有实现 Cloudflare edge cache tier 或 `ctx.cache.purge()` / `invalidate()` 所需的 embedder service。Tenant code 不应把它们当成持久化或 CDN 合同。 |
-| Vectorize、Analytics Engine / Analytics SQL、Browser Rendering、Hyperdrive、Email Workers、Artifacts、Flagship | Not supported | WDL 没有对应 binding facade、control-plane metadata 或后端服务。 |
+| Vectorize、Analytics Engine / Analytics SQL、Browser Rendering、Hyperdrive、Email Workers、Artifacts、Flagship、Cloudflare Stream、联邦凭据（含 Azure） | Not supported | WDL 没有对应 binding facade、control-plane metadata 或后端服务。 |
 | R2 multipart upload、customer-provided encryption keys 和 Cloudflare-specific checksum 行为 | Not supported | 当前 R2 facade 面向 WDL worker/assets 所需的 S3-compatible object 操作。高级 Cloudflare R2 行为需要先设计，才能写成兼容合同。 |
 | Queue `contentType = "v8"` 和 per-consumer `max_concurrency` | Not supported | Queue message 支持文档化的 `json`、`text` 和 `bytes` content type；只有 `v8` 会被拒绝。Dispatch concurrency 仍由 scheduler 拥有，`max_concurrency` 会被拒绝，而不是静默忽略。 |
-| Incoming TCP/UDP `connect()` handler | Not supported | WDL 没有配置 tenant raw-TCP 或 raw-UDP ingress。Non-experimental 的 `udp_ingress` flag 从 `2026-12-16` 起默认启用，但不会创建 ingress listener。这不影响 outbound `cloudflare:sockets`，或通过 JSRPC 委托现有 socket。 |
+| Incoming TCP/UDP `connect()` handler | Not supported | WDL 没有配置 tenant raw-TCP 或 raw-UDP ingress。Non-experimental 的 `udp_ingress` flag 从 `2026-12-16` 起默认启用，但不会创建 ingress listener。 |
+| 出站 UDP | Not supported | WDL 在部署和冷加载时拒绝实验性 `udp_egress` 开关。未开启时，`connect(address, { protocol: "udp" })` 仍会选择 TCP。出站 TCP 和通过 JSRPC 委托 TCP socket 仍受支持。 |
 | 上游 experimental 和 WDL 显式拒绝的 compatibility flags | Not supported | Tenant `compatibility_flags` 中属于上游 workerd `$experimental` 的 enable flag，以及 WDL 显式拒绝的 `allow_irrevocable_stub_storage`、`new_module_registry`、`no_rpc` 和 `streams_disable_constructors`，会在 deploy 和 runtime decode 阶段被拒绝。New Module Registry 虽已在上游毕业，但 WDL generated wrapper 是实际 dynamic-loader main module，无法保持 tenant `import.meta.main`；WDL runtime facade 还要求 Fetcher RPC 和标准 stream constructor。 |
 | Python Workers | Not supported | WDL 拒绝 Python module manifest，而不是让 workerd 在 cold-load 时失败。 |
 | Durable Object cross-script binding 和 migration rename/delete 语义 | Not supported | WDL DO class 仅支持 same-worker。Storage identity、owner routing 和 delete cleanup 由 WDL 管理，不兼容 Cloudflare migration 模型。 |

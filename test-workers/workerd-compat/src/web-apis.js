@@ -24,6 +24,22 @@ async function bytesProbe() {
 }
 
 async function eventsProbe() {
+  const error = new Error("reportError probe");
+  const reports = [];
+  const onError = (event) => {
+    if (event.error !== error && event.error !== error.message) return;
+    reports.push({ type: typeof event.error, filename: event.filename });
+    event.preventDefault();
+  };
+  globalThis.addEventListener("error", onError);
+  try {
+    reportError(error);
+    // A string has no stack, so workerd must locate the caller outside its bootstrap.
+    reportError(error.message);
+  } finally {
+    globalThis.removeEventListener("error", onError);
+  }
+
   const target = new EventTarget();
   let calls = 0;
   const listener = () => { calls++; };
@@ -61,7 +77,7 @@ async function eventsProbe() {
       };
       source.onerror = () => reject(new Error("EventSource ended before both messages"));
     });
-    return { captureCalls: calls, channelValue, events };
+    return { captureCalls: calls, channelValue, events, reports, reportArity: reportError.length };
   } finally {
     clearTimeout(timer);
     source.close();

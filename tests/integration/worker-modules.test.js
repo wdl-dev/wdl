@@ -33,7 +33,7 @@ test("Control's compatibility date ceiling matches the running workerd binary", 
 
 test("native workerd preserves isolate and stream lifetimes", () => {
   const output = composeExec("user-runtime", [
-    "workerd", "test", "-b", "/app/dist/workerd-configs/workerd-lifecycle-test.bin",
+    "workerd", "test", "-d", "gc-storage=/tmp", "-b", "/app/dist/workerd-configs/workerd-lifecycle-test.bin",
   ], { includeStderr: true });
   // The duplicate native end() used to log an internal error while both the
   // body assertion and the workerd test command still succeeded.
@@ -303,6 +303,7 @@ test("bundled workerd native Node boundaries preserve request isolation and key 
   assert.deepEqual(await readIntegrationJson(await gatewayFetch(ns, "/probe/values"), 200), {
     namedChannel: "wdl",
     symbolPreserved: true,
+    unsubscribe: { channel: [true, false], module: [true, false], tracing: [true, false, false] },
     oneByte: [true, true, false],
     callableServer: true,
   });
@@ -373,8 +374,10 @@ test("bundled workerd initializes stdio during a request and reuses it across re
 
 test("bundled workerd web APIs preserve bytes, event delivery and timing details", async () => {
   const ns = uniqueNs("workerd-web");
+  const mainModule = "web-apis.js";
   await deployAndPromote(ns, "probe", {
-    code: WORKERD_WEB_API_WORKER,
+    mainModule,
+    modules: { [mainModule]: WORKERD_WEB_API_WORKER },
     compatibilityDate: "2026-04-24",
     compatibilityFlags: ["enable_global_performance_classes"],
   });
@@ -385,7 +388,14 @@ test("bundled workerd web APIs preserve bytes, event delivery and timing details
       brotli: "web-brotli-round-trip", blobEndings: "a\nb\n\r", fileEndings: "a\r\nb",
       invalidMime: "", invalidGet: "TypeError", originalBody: "retained",
     }],
-    ["events", { captureCalls: 1, channelValue: { value: 42 }, events: ["first", ""] }],
+    ["events", {
+      captureCalls: 1, channelValue: { value: 42 }, events: ["first", ""],
+      reportArity: 1,
+      reports: [
+        { type: "object", filename: mainModule },
+        { type: "string", filename: mainModule },
+      ],
+    }],
     ["websocket", { messages: [[1, 0, 255], "A\u20ac"], buffered: 7, handlers: true }],
     ["clone", {
       sourceLength: 0, clone: [1, 0, 255], invalidTransfer: "TypeError",
@@ -481,8 +491,13 @@ test("bundled workerd response constructors enforce native defaults without flag
     compatibilityFlags: [],
   });
   assert.deepEqual(await readIntegrationJson(await gatewayFetch(ns, "/probe/response"), 200), {
-    statusText: { default: "", notFound: "", custom: "Fixture" },
+    statusText: { default: "", notFound: "", custom: "Fixture\tOK", cr: "TypeError", lf: "TypeError" },
     lockedBody: { response: "TypeError", request: "TypeError" },
+  });
+  assert.deepEqual(await readIntegrationJson(await gatewayFetch(ns, "/probe/url-errors"), 200), {
+    invalidBase: { name: "TypeError" },
+    invalidHref: { name: "TypeError" },
+    invalidTuple: { name: "TypeError" },
   });
 });
 
@@ -500,6 +515,11 @@ test("bundled workerd exposes native Node key sizes, UUIDv7, process and URLPatt
     bareProcessMatchesPrefixed: true,
     urlPatternMatchesGlobal: true,
     uuidV7: true,
+  });
+  assert.deepEqual(await readIntegrationJson(await gatewayFetch(ns, "/probe/url-errors"), 200), {
+    invalidBase: { name: "TypeError", code: "ERR_INVALID_URL", input: "/path", base: "bad" },
+    invalidHref: { name: "TypeError", code: "ERR_INVALID_URL", input: "bad" },
+    invalidTuple: { name: "TypeError", code: "ERR_INVALID_TUPLE" },
   });
 });
 
@@ -931,12 +951,16 @@ test("bundled workerd loads compact Wasm import groups without an opt-in", async
   });
 });
 
-test("bundled workerd Node filesystem respects views, creation flags and replacement", async () => {
+test("bundled workerd Node filesystem respects views, creation flags, replacement and symlinks", async () => {
   const ns = uniqueNs("workerd-fs");
   await deployAndPromote(ns, "probe", { code: WORKERD_NODE_IO_WORKER, compatibilityDate: "2026-09-15" });
   const result = await readIntegrationJson(await gatewayFetch(ns, "/probe/fs"), 200);
   assert.deepEqual(result.fileHandle, {
     contents: "abcdef", updated: "0Xcdef", missingUpdate: "ENOENT", size: 0, removed: true,
+  });
+  assert.deepEqual(result.symlinks, {
+    canonical: true, throughLink: true, finalLink: true, entries: ["item.txt"],
+    literal: ["link/item.txt"], wildcard: ["real/item.txt"], dangling: "ENOENT",
   });
   assert.deepEqual(result.views, ["sync", "callback", "promise"].map((mode) => ({
     mode, input: "ABC", output: "...BC...", stored: "BC23456789",

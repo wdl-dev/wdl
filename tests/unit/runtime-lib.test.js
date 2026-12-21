@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseBase64Json } from "../helpers/json-payload.js";
 import { readRepositoryJson, runtimeLibModuleDataUrl } from "../helpers/load-shared-module.js";
-import { WDL_UNSUPPORTED_COMPAT_FLAGS } from "../../shared/workerd-compat-flags.js";
+import { WDL_UNSUPPORTED_COMPAT_FLAGS, WORKERD_EXPERIMENTAL_COMPAT_FLAGS } from "../../shared/workerd-compat-flags.js";
 
 const {
   toBytes,
@@ -610,8 +610,7 @@ test("bundleToWorkerCode: throws (doesn't silently drop) on malformed compatibil
 });
 
 test("bundleToWorkerCode: experimental workerd compatibility flags fail closed", () => {
-  for (const flag of ["unsafe_module", "auto_inject_python_workers", "r2_binding_jsrpc",
-    "expose_serialization_test_class", "import_defer", "typescript_strip_types"]) {
+  for (const flag of WORKERD_EXPERIMENTAL_COMPAT_FLAGS) {
     assert.throws(
       () => bundleToWorkerCode(
         mkBundle(

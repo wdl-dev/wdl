@@ -127,6 +127,8 @@ Stateful storage：
 
 这不是 RSS 上限，也不预留内存。容器需要为所有驻留的 isolate 和宿主开销留出容量。关注进程 RSS、原生内存告警、冷加载和调用失败，详见 [Runtime 行为](runtime.zh.md#isolate-内存限额)。
 
+即使不启用 `--multithreaded`，workerd 也会根据可用 CPU 并行度和可见的 Linux cgroup 内存上限确定 V8 后台线程池大小。因此，即使每个 isolate 的内存限额不变，调整容器资源上限也可能影响后台编译和 GC 能力。
+
 ## 安全边界
 
 - user-runtime loaded worker outbound 是 public-only。

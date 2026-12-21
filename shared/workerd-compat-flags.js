@@ -11,8 +11,8 @@
  * upstream mirror data.
  */
 
-export const WORKERD_COMPAT_SOURCE_VERSION = "1.20261216.1";
-export const MAX_WORKER_COMPATIBILITY_DATE = "2026-12-30";
+export const WORKERD_COMPAT_SOURCE_VERSION = "1.20261217.1";
+export const MAX_WORKER_COMPATIBILITY_DATE = "2026-12-31";
 
 // WDL supports one forward-only dynamic-worker compatibility surface. Static
 // platform workers keep their independently pinned workerd service dates.
@@ -73,6 +73,7 @@ export const WORKERD_EXPERIMENTAL_COMPAT_FLAGS = Object.freeze([
   "tail_worker_user_spans",
   "typescript_implemented_streams",
   "typescript_strip_types",
+  "udp_egress",
   "unsafe_module",
   "unsupported_process_actual_platform",
   "wasm_memory_discard",

@@ -58,6 +58,14 @@ Recognized `node:net` read/write failures expose Node-style `code`, `errno`, and
 `syscall` fields; unrecognized failures retain the platform error. The public
 `cloudflare:sockets` error surface is unchanged.
 
+With the standard URL implementation and Node compatibility, the `URL` constructor
+and `href` setter reject invalid URLs with a `TypeError` carrying `ERR_INVALID_URL`,
+the original `input` and, if provided, `base`. A malformed name-value pair gives
+`ERR_INVALID_TUPLE` in `URLSearchParams`. Without Node compatibility these remain
+plain type errors.
+`node:diagnostics_channel` returns a boolean from `unsubscribe()`. A tracing
+channel removes all matching handlers but returns false if any were missing.
+
 Node global timers reduce delays above `2^31 - 1` ms to 1 ms. WDL uses web timers
 for Control and the static user, system and DO hosts so long platform deadlines
 do not expire early. Loaded Workers keep their own timer settings.
@@ -79,6 +87,12 @@ can truncate a file, while `writeFile` with `r+` requires an existing file and
 preserves its unwritten suffix. The `node:http` server adapter describes a body
 without length or transfer-encoding headers as chunked to `IncomingMessage`.
 
+Node filesystem operations follow symbolic links in intermediate directories.
+`lstat` still inspects a final link, `readdir` follows directory links and
+`realpath` resolves the full chain or reports `ENOENT` for a dangling link.
+`glob` descends through a directory link only when a literal path segment names
+it and no `**` precedes that segment.
+
 Node stdio initializes on first access using the upstream TypeScript implementation.
 It buffers partial lines across writes; WDL does not add eager initialization or a
 separate stdio implementation. Ordinary initialization and later request reuse are
@@ -99,7 +113,7 @@ export. Invalid injected telemetry settings can still prevent startup; see the
 opt-in at an earlier valid compatibility date. It keeps listener exceptions from
 escaping `dispatchEvent()` and allows later listeners to run. Its default is tied to
 a worker compatibility date of `2026-09-15` or later unless explicitly disabled, not
-the calendar date. The bundled workerd maximum is `2026-12-30`, as specified by
+the calendar date. The bundled workerd maximum is `2026-12-31`, as specified by
 the pinned tag's `maximum-compatibility-date.txt`. Control also rejects dates later
 than the current UTC date. WDL's static workers use `2026-04-24` without this opt-in.
 
@@ -180,8 +194,8 @@ WebCrypto also rejects missing or mismatched EC JWK curves and Ed25519/X25519
 private JWKs whose public component does not match the private key.
 
 The native `Response` constructor defaults `statusText` to an empty string and rejects
-a locked body stream immediately. Explicit status text is preserved; HTTP status codes
-remain the wire contract.
+a locked body stream immediately. Explicit status text can contain horizontal tabs
+without `pedantic_wpt`, but not CR or LF. HTTP status codes remain the wire contract.
 
 `pipe_to_backward_propagation` is an accepted, non-experimental opt-in. It makes
 `pipeTo()` and `pipeThrough()` propagate a JavaScript-backed destination's errors
@@ -315,10 +329,11 @@ docs:
 | Surface | Status | Current WDL position |
 |---|---|---|
 | Cache API / Cloudflare edge cache semantics | Not supported | `caches.default` is not part of the stock workerd surface WDL exposes, and WDL does not implement Cloudflare's edge cache tier or the embedder service behind `ctx.cache.purge()` / `invalidate()`. Tenant code should not depend on these as a persistence/CDN contract. |
-| Vectorize, Analytics Engine / Analytics SQL, Browser Rendering, Hyperdrive, Email Workers, Artifacts, Flagship | Not supported | No binding facade, control-plane metadata, or backing service exists in WDL. |
+| Vectorize, Analytics Engine / Analytics SQL, Browser Rendering, Hyperdrive, Email Workers, Artifacts, Flagship, Cloudflare Stream, federated credentials (including Azure) | Not supported | No binding facade, control-plane metadata, or backing service exists in WDL. |
 | R2 multipart upload, customer-provided encryption keys, and Cloudflare-specific checksum behavior | Not supported | The current R2 facade targets S3-compatible object operations needed by WDL workers/assets. Advanced Cloudflare R2 behaviors need explicit design before being documented as compatible. |
 | Queue `contentType = "v8"` and per-consumer `max_concurrency` | Not supported | Queue messages support the documented `json`, `text`, and `bytes` content types; only `v8` is rejected. Dispatch concurrency remains scheduler-owned, and `max_concurrency` is rejected instead of silently ignored. |
-| Incoming TCP/UDP `connect()` handlers | Not supported | WDL configures no tenant raw-TCP or raw-UDP ingress. The non-experimental `udp_ingress` flag defaults on at `2026-12-16`, but does not create an ingress listener. This does not affect outbound `cloudflare:sockets` or delegation of an existing socket over JSRPC. |
+| Incoming TCP/UDP `connect()` handlers | Not supported | WDL configures no tenant raw-TCP or raw-UDP ingress. The non-experimental `udp_ingress` flag defaults on at `2026-12-16`, but does not create an ingress listener. |
+| Outbound UDP | Not supported | WDL rejects the experimental `udp_egress` flag at deploy and cold load. Without it, `connect(address, { protocol: "udp" })` still selects TCP. Outbound TCP and TCP socket delegation over JSRPC remain supported. |
 | Upstream experimental and WDL-denied compatibility flags | Not supported | Tenant `compatibility_flags` entries whose upstream workerd flag is marked `$experimental`, plus WDL's explicit deny policies for `allow_irrevocable_stub_storage`, `new_module_registry`, `no_rpc`, and `streams_disable_constructors`, are rejected at deploy and runtime decode. New Module Registry has graduated upstream, but WDL's generated wrapper is the actual dynamic-loader main module and cannot preserve tenant `import.meta.main`; Fetcher RPC and standard stream constructors are required by WDL runtime facades. |
 | Python Workers | Not supported | WDL rejects Python module manifests instead of letting workerd fail at cold-load. |
 | Durable Object cross-script bindings and migration rename/delete semantics | Not supported | WDL DO classes are same-worker only. Storage identity, owner routing, and delete cleanup are WDL-managed rather than Cloudflare migration-compatible. |

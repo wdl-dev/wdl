@@ -9,14 +9,29 @@ function temporalProbe() {
   };
 }
 
+function errorDetails(fn) {
+  try {
+    fn();
+    return null;
+  } catch ({ name, code, input, base }) {
+    return { name, code, input, base };
+  }
+}
+
+function urlErrors() {
+  const url = new URL("https://probe.test/");
+  return {
+    invalidBase: errorDetails(() => new URL("/path", "bad")),
+    invalidHref: errorDetails(() => { url.href = "bad"; }),
+    invalidTuple: errorDetails(() => new URLSearchParams([["key"]])),
+  };
+}
+
 function lockedBodyError(construct) {
   const body = new ReadableStream();
   const reader = body.getReader();
   try {
-    construct(body);
-    return null;
-  } catch (error) {
-    return error.name;
+    return errorDetails(() => construct(body))?.name;
   } finally {
     reader.releaseLock();
   }
@@ -27,7 +42,9 @@ function responseProbe() {
     statusText: {
       default: new Response(null).statusText,
       notFound: new Response(null, { status: 404 }).statusText,
-      custom: new Response(null, { statusText: "Fixture" }).statusText,
+      custom: new Response(null, { statusText: "Fixture\tOK" }).statusText,
+      cr: errorDetails(() => new Response(null, { statusText: "a\rb" }))?.name,
+      lf: errorDetails(() => new Response(null, { statusText: "a\nb" }))?.name,
     },
     lockedBody: {
       response: lockedBodyError((body) => new Response(body)),
@@ -88,6 +105,7 @@ export default {
     switch (new URL(request.url).pathname) {
       case "/temporal": return Response.json(temporalProbe());
       case "/response": return Response.json(responseProbe());
+      case "/url-errors": return Response.json(urlErrors());
       case "/node": return Response.json(await nodeProbe());
       case "/compatibility": return Response.json(await compatibilityProbe());
       default: return new Response(null, { status: 404 });

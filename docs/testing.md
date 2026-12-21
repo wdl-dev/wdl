@@ -175,14 +175,17 @@ bounded call and that long native exception metadata is UTF-8-safe and bounded
 before reaching WDL's tail worker. Deployed Node probes cover first-request stdio
 initialization and reuse, imported-key DH, late GCM tags and non-extractable
 KeyObject-to-CryptoKey conversion, including rejection paths.
-They also check FileHandle I/O, temporary directory disposal, raw file URL bytes,
-diagnostics channel names, and byte consumers over Web streams.
+They also check FileHandle I/O, directory symlinks, temporary directory disposal,
+raw file URL bytes, diagnostics channel names and unsubscribe results, and byte
+consumers over Web streams. Node and non-Node deployments compare URL error fields.
 Default and opt-in deployments compare Blob/File and zlib encoding of lone
 surrogates, Node events argument validation and loose assertions.
-The web probes cover Blob coercion and line endings, Brotli, event capture,
-MessageChannel/EventSource delivery, iterable structured-clone transfers, native
-error cloning, bounded TextEncoder writes, pre-aborted waits, user-timing
-details, JWK curve checks under `pedantic_wpt` and date-selected native APIs.
+The web probes verify that `reportError()` attributes both an Error and a
+stackless string to the tenant module. They also cover status text validation,
+Blob coercion and line endings, Brotli, event capture, MessageChannel/EventSource
+delivery, iterable structured-clone transfers, native error cloning, bounded
+TextEncoder writes, pre-aborted waits, user-timing details, JWK curve checks
+under `pedantic_wpt` and date-selected native APIs.
 Native HTTP probes contrast legacy and opt-in WebSocket URLs and redirect
 rejection. Both flag sets also exercise the Redis proxy client against a 307
 and verify the second endpoint receives no request. Service and DO tests cover
@@ -203,9 +206,11 @@ TCP and checks complete delivery and one close, including `preventClose`. The
 integration runner also checks captured native diagnostics: a duplicate stream
 `end()` can log an internal error despite successful assertions and exit status.
 The separate `gc` service checks collection of native cycles involving an
-AsyncLocalStorage store and Response, a backpressured TransformStream's queued
-chunk and stream, and a ReadableStream.values iterator and reader. Each cycle test uses
-40 small cycles and at most 12 forced-GC rounds with a scheduler turn between
+AsyncLocalStorage store and Response, a backpressured TransformStream, a
+ReadableStream iterator, abandoned default and BYOB reads, and SQLite cursors
+with row or raw iterators. A live controller can still fulfill a pending read,
+and a live iterator keeps its cursor usable. Each collection check registers
+40 objects and allows at most 12 forced-GC rounds with a scheduler turn between
 rounds, asserting that all registered objects are finalized. A loopback peer also
 forces GC before disconnecting, so a caller awaiting only `Socket.closed` must
 still resume. Only this local test config enables V8's `--expose-gc`: the hook is
@@ -213,10 +218,12 @@ process-wide, but only `gc.js` calls it. The lifecycle and stream-reentry tests
 do not force GC, preserving the allocation-driven reclamation check. The fixture
 and GC hook are absent from production configs and images.
 
-Run just the native GC gates without Docker:
+Run just the native GC gates without Docker, with a temporary directory for
+the SQLite test object:
 
 ```bash
-node_modules/.bin/workerd test test-workers/workerd-compat/config.capnp gc
+node_modules/.bin/workerd test -d gc-storage="$(mktemp -d)" \
+  test-workers/workerd-compat/config.capnp gc
 ```
 
 CLI subset:

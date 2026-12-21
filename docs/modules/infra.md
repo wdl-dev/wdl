@@ -262,6 +262,11 @@ This is not an RSS limit or a reservation. Size the container for all resident
 isolates and host overhead. Monitor process RSS, native memory warnings, cold loads
 and invocation failures. See [Runtime behavior](runtime.md#isolate-memory-limits).
 
+Even without `--multithreaded`, workerd sizes the V8 background thread pool
+using available CPU parallelism and the visible Linux cgroup memory limit.
+Changing container limits can therefore change background compilation and GC
+capacity independently of the per-isolate memory setting.
+
 ## Security Boundaries
 
 - user-runtime loaded worker outbound is public-only.

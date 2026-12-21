@@ -108,13 +108,15 @@ test("deploy rejects malformed optional metadata instead of silently dropping it
   }
 });
 
-test("deploy rejects workerd 0701 unsupported bundle metadata before cold-load", async () => {
-  const experimental = await adminPost("/ns/test3/worker/unsupported/deploy", {
-    code: "export default { fetch() { return new Response('ok'); } };",
-    compatibilityFlags: ["unsafe_module"],
-  });
-  assert.equal(experimental.status, 400);
-  assert.equal(experimental.json.error, "experimental_compat_flag_unsupported");
+test("deploy rejects experimental flags and Python modules before cold-load", async () => {
+  for (const flag of ["unsafe_module", "udp_egress"]) {
+    const experimental = await adminPost("/ns/test3/worker/unsupported/deploy", {
+      code: "export default { fetch() { return new Response('ok'); } };",
+      compatibilityFlags: [flag],
+    });
+    assert.equal(experimental.status, 400, flag);
+    assert.equal(experimental.json.error, "experimental_compat_flag_unsupported", flag);
+  }
 
   const python = await adminPost("/ns/test3/worker/unsupported/deploy", {
     mainModule: "worker.js",

@@ -34,11 +34,19 @@ const config :Workerd.Config = (
       compatibilityDate = "2026-04-24",
       modules = [(name = "worker.js", esModule = "let last = null; export default { tail(events) { last = events[0]?.exceptions[0] ?? null; }, fetch() { return Response.json(last); } };")],
     )),
+    (name = "gc-storage", disk = (writable = true)),
     (name = "gc", worker = (
       compatibilityDate = "2026-04-24",
       compatibilityFlags = ["nodejs_compat"],
       modules = [(name = "gc.js", esModule = embed "gc.js")],
-      bindings = [(name = "SELF", service = "gc")],
+      durableObjectNamespaces = [
+        (className = "CursorProbe", uniqueKey = "wdl-cursor-gc", enableSql = true),
+      ],
+      durableObjectStorage = (localDisk = "gc-storage"),
+      bindings = [
+        (name = "SELF", service = "gc"),
+        (name = "CURSORS", durableObjectNamespace = "CursorProbe"),
+      ],
     )),
     (name = "modules", worker = (
       compatibilityDate = "2026-04-24",

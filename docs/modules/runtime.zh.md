@@ -110,7 +110,7 @@ Runtime 可以把 Redis bundle metadata 视为 control-authored，但 materializ
 
 ## Ownership / 并发 / 失败语义
 
-- Loader 没有 LRU。Gateway 转发的 fetch 请求以及 scheduled、queue 事件触发冷加载时，Runtime 会尽力驱逐同一 Worker 的其他版本。固定版本的 Service Binding 调用和冻结版本的 Workflow 不触发驱逐。
+- `--multithreaded` 模式下的原生 LRU 按事件循环管理延迟编译的配置 Worker，不管理 `workerLoader` 动态加载的 isolate。WDL 未启用该模式。Gateway 转发的 fetch 请求以及 scheduled、queue 事件触发冷加载时，Runtime 会尽力驱逐同一 Worker 的其他版本。固定版本的 Service Binding 调用和冻结版本的 Workflow 不触发驱逐。
 - Runtime 在查找 Worker 之前校验 Cron 和 Queue 事件、解码 Queue 消息，并拒绝已过期的 Workflow 派发。这些被拒绝的请求不会触发冷加载或驱逐其他版本。
 - workerd 可能在不通知 Runtime 的情况下卸载已登记的 Worker。冷加载、HTTP 断开或查找后未派发就提前返回时，Runtime 会保留请求上下文，直到预留的 `__WdlAbort__.ready()` RPC 结束。转发的 fetch 被拒绝时也会触发探测，包括缓存命中但租户 handler 抛错的情况。成功的 HTTP 热命中不需要探测。调用方断开后，Runtime 也会为清理探测保活。
 - Service RPC 没有断开信号。查找已登记的 Worker 时，Runtime 立即为请求上下文保活，将探测推迟 25 ms。在此之前调用成功会取消定时器并立即结束保活。原生缓存未命中或调用被拒绝时会提前探测。每次查找最多探测一次。定时器不是调用超时：到期只触发探测，不结束保活，也不重放调用。强制终止上下文仍可能中断清理或启动。

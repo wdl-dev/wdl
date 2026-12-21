@@ -409,9 +409,11 @@ for rejecting incompatible upstream flag combinations during cold load.
 
 ## Ownership / Concurrency / Failure Semantics
 
-- The loader has no LRU. Cold loads for Gateway fetch, scheduled and queue events
-  trigger best-effort eviction of other versions of the same Worker. Pinned Service
-  Binding calls and frozen Workflow runs do not trigger eviction.
+- The native per-loop LRU for lazily compiled configuration Workers in
+  `--multithreaded` mode does not manage dynamic `workerLoader` isolates. WDL
+  does not enable that mode. Cold loads for Gateway fetch, scheduled and queue
+  events trigger best-effort eviction of other versions of the same Worker.
+  Pinned Service Binding calls and frozen Workflow runs do not trigger eviction.
 - Runtime validates Cron and Queue events, decodes Queue messages and rejects
   already-expired Workflow runs before looking up the Worker. Rejected requests
   therefore do not start a cold load or evict siblings.

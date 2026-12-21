@@ -848,8 +848,7 @@ test("prepareBundle: compatibilityFlags preserved", () => {
 });
 
 test("prepareBundle: experimental workerd compatibility flags are rejected", () => {
-  for (const flag of ["unsafe_module", "wasm_memory_discard", "auto_inject_python_workers",
-    "r2_binding_jsrpc", "expose_serialization_test_class", "import_defer", "typescript_strip_types"]) {
+  for (const flag of WORKERD_EXPERIMENTAL_COMPAT_FLAGS) {
     assert.throws(
       () => prepareBundle(
         "w.js",
@@ -992,8 +991,9 @@ test("workerd maximum date and experimental flags follow the exact dependency pi
   assert.equal(WORKERD_EXPERIMENTAL_COMPAT_FLAGS.includes("nodejs_process_version_24"), false);
   assert.ok(WORKERD_EXPERIMENTAL_COMPAT_FLAGS.includes("import_defer"));
   assert.ok(WORKERD_EXPERIMENTAL_COMPAT_FLAGS.includes("typescript_strip_types"));
+  assert.ok(WORKERD_EXPERIMENTAL_COMPAT_FLAGS.includes("udp_egress"));
   assert.equal(WORKERD_EXPERIMENTAL_COMPAT_FLAGS.includes("enable_abortsignal_rpc"), false);
-  assert.equal(WORKERD_EXPERIMENTAL_COMPAT_FLAGS.length, 45);
+  assert.equal(WORKERD_EXPERIMENTAL_COMPAT_FLAGS.length, 46);
   // The new module registry graduated upstream, but WDL's generated wrapper is
   // the actual loader main module and cannot preserve tenant import.meta.main.
   assert.equal(WORKERD_EXPERIMENTAL_COMPAT_FLAGS.includes("new_module_registry"), false);

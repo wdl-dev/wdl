@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Updated workerd to `1.20261217.1` and Workers types to `5.20261217.1`. The maximum compatibility date is `2026-12-31` (future UTC dates still rejected). Experimental outbound UDP remains unsupported.
+- The runtime can reclaim abandoned pending stream reads and SQL cursor cycles. This release also improves TCP and WebSocket teardown, sizes V8 background threads to container limits, and fixes Node URL errors, symlink handling and diagnostics subscriptions.
+- Refreshed Node and Rust dependencies, including TypeScript `7.1.2` and Tokio `1.55.0`.
 - Added an opt-in per-isolate memory limit for dynamic Workers in `user-runtime` (off by default).
 - Scheduler now records `outcome=error` in the `queue_batch_duration_ms` metric and `queue_batch_dispatched` log for handler exceptions and `exceededMemory`, even when the dispatch envelope reports `ok`. Retry and DLQ policies are unchanged.
 - Fixed historical Worker eviction after a native unload so pinned calls and rollbacks can reload the same version. Transient bundle read failures no longer require a Runtime restart.

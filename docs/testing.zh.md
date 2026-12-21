@@ -116,9 +116,9 @@ Worker-module integration 还会在容器内的独立 workerd 进程中运行 `t
 
 该 fixture 还验证循环 module loading、link 失败后的恢复、JavaScript 重入期间的 stdio buffer ownership、Node BlockList 地址匹配和原生整数转换边界。这些 case 都在独立测试进程运行，原生崩溃会使门禁失败，而不会终止共享的集成 runtime。
 
-同一 fixture 验证 orphaned cross-request Promise 会在有界调用内拒绝，以及过长的 native exception metadata 在到达 WDL tail worker 前已经满足 UTF-8 和字节上限。部署的 Node probe 覆盖首次 request 的 stdio 初始化与复用、导入公钥的 DH、延迟设置 GCM tag，以及保留不可导出属性的 KeyObject-to-CryptoKey 转换和相应拒绝路径。还会检查 FileHandle 读写与临时目录释放、文件 URL 原始字节、diagnostics channel 名称和 Web stream 字节读取。
+同一 fixture 验证 orphaned cross-request Promise 会在有界调用内拒绝，以及过长的 native exception metadata 在到达 WDL tail worker 前已经满足 UTF-8 和字节上限。部署的 Node probe 覆盖首次 request 的 stdio 初始化与复用、导入公钥的 DH、延迟设置 GCM tag，以及保留不可导出属性的 KeyObject-to-CryptoKey 转换和相应拒绝路径。还会检查 FileHandle 读写、目录符号链接、临时目录释放、文件 URL 原始字节、diagnostics channel 名称及取消订阅结果，以及 Web stream 字节读取。同时对比启用和未启用 Node 兼容时的 URL 错误字段。
 
-Web probe 覆盖 Blob 转换和换行处理、Brotli、event capture、MessageChannel/EventSource 投递、可迭代的 structured-clone transfer 列表、user-timing detail、`pedantic_wpt` 下的 JWK 曲线校验和按日期启用的 native API。原生 HTTP probe 对比 legacy 与 opt-in 的 WebSocket URL 和 redirect 拒绝语义。两组 flag 都会验证 Redis 代理客户端遇到 307 时不会向第二个地址发送请求。Service/DO 测试覆盖 critical-section callback 重复调用、caller-side RPC dispose 和 SQL cursor 释放；Gateway 验证 Blob frame 转发。
+Web probe 验证 `reportError()` 报告 Error 对象和不带调用栈的字符串时，事件文件名均指向租户模块。还覆盖状态文本校验、Blob 转换和换行处理、Brotli、event capture、MessageChannel/EventSource 投递、可迭代的 structured-clone transfer 列表、user-timing detail、`pedantic_wpt` 下的 JWK 曲线校验和按日期启用的 native API。原生 HTTP probe 对比 legacy 与 opt-in 的 WebSocket URL 和 redirect 拒绝语义。两组 flag 都会验证 Redis 代理客户端遇到 307 时不会向第二个地址发送请求。Service/DO 测试覆盖 critical-section callback 重复调用、caller-side RPC dispose 和 SQL cursor 释放；Gateway 验证 Blob frame 转发。
 
 原生探针还覆盖宿主长时限。默认与 opt-in 部署对比 Blob/File 和 zlib 的孤立代理项编码、Node events 参数校验和宽松断言。Web 探针也验证原生异常克隆、TextEncoder 在指定视图内写入，以及已取消信号的等待行为。
 
@@ -128,12 +128,13 @@ Request RPC 往返验证 user、system 和 DO 转发宿主保留显式信号。�
 
 HTTP-to-RPC pipe probe 通过 TCP 读取运行中 user-runtime 的 `/_healthz`，检查完整传输与单次 close，包括 `preventClose` 路径。Integration runner 同时检查捕获的 native diagnostics：重复 stream `end()` 可能只记录内部错误，即使断言与进程退出状态都成功。
 
-独立的 `gc` service 验证三类 native cycle 的回收：AsyncLocalStorage store 与 Response、背压状态下 TransformStream 的排队 chunk 与 stream，以及 ReadableStream.values iterator 与 reader。每个回收测试创建 40 个小对象环，最多进行 12 轮强制 GC，每轮之间通过 scheduler 让出一个执行轮次，并断言所有注册对象均已完成 finalization。另一个用例让进程内对端在断连前强制 GC，确认仅等待 `Socket.closed` 的调用方仍能恢复。只有这个本地测试 config 启用 V8 的 `--expose-gc`：hook 对整个进程可见，但只有 `gc.js` 调用它。lifecycle 和 stream-reentry 测试不强制 GC，以保留依赖分配压力触发回收的验证。fixture 和 GC hook 均不进入生产 config 或镜像。
+独立的 `gc` service 验证下列对象循环引用的回收：AsyncLocalStorage store 与 Response、背压状态下的 TransformStream、ReadableStream 迭代器、被遗弃的普通和 BYOB 读取，以及与行迭代器或 raw 迭代器相互引用的 SQLite 游标。仍有引用的 controller 必须能完成挂起的读取，仍有引用的迭代器必须能继续使用游标。每次回收检查注册 40 个对象，最多进行 12 轮强制 GC，每轮之间通过 scheduler 让出一个执行轮次，并断言所有注册对象均已完成 finalization。另一个用例让进程内对端在断连前强制 GC，确认仅等待 `Socket.closed` 的调用方仍能恢复。只有这个本地测试 config 启用 V8 的 `--expose-gc`：hook 对整个进程可见，只有 `gc.js` 调用它。lifecycle 和 stream-reentry 测试不强制 GC，以保留依赖分配压力触发回收的验证。fixture 和 GC hook 均不进入生产 config 或镜像。
 
-无需 Docker，仅运行 native GC gate：
+无需 Docker，仅运行 native GC gate，并为 SQLite 测试对象提供临时目录：
 
 ```bash
-node_modules/.bin/workerd test test-workers/workerd-compat/config.capnp gc
+node_modules/.bin/workerd test -d gc-storage="$(mktemp -d)" \
+  test-workers/workerd-compat/config.capnp gc
 ```
 
 CLI 子集：

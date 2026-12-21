@@ -54,6 +54,26 @@ async function fileHandleProbe() {
   return { contents, updated, missingUpdate, size, removed: !fs.existsSync(directory.path) };
 }
 
+async function symlinkProbe(directory) {
+  const target = `${directory}/real`;
+  const link = `${directory}/link`;
+  const nested = `${directory}/nested`;
+  fs.mkdirSync(target);
+  fs.writeFileSync(`${target}/item.txt`, "ok");
+  fs.symlinkSync(target, link);
+  fs.symlinkSync(link, nested);
+  fs.symlinkSync(`${directory}/missing`, `${directory}/dangling`);
+  return {
+    canonical: fs.realpathSync(`${nested}/item.txt`) === `${target}/item.txt`,
+    throughLink: fs.lstatSync(`${nested}/item.txt`).isFile(),
+    finalLink: fs.lstatSync(nested).isSymbolicLink(),
+    entries: fs.readdirSync(link),
+    literal: fs.globSync("link/*.txt", { cwd: directory }),
+    wildcard: fs.globSync("*/*.txt", { cwd: directory }),
+    dangling: await errorCode(() => fs.realpathSync(`${directory}/dangling`)),
+  };
+}
+
 async function filesystemProbe() {
   const directory = `/tmp/wdl-node-io-${crypto.randomUUID()}`;
   fs.mkdirSync(directory);
@@ -149,6 +169,7 @@ async function filesystemProbe() {
     const exclusiveCode = await errorCode(() => fs.copyFileSync(source, path, fs.constants.COPYFILE_EXCL));
     return { views, truncation, missing, missingParent, parentCreated, writeStreams,
       fileHandle: await fileHandleProbe(),
+      symlinks: await symlinkProbe(directory),
       replacement: { renameCode, renameValue, sourceRemains, copyCode, copyValue,
         exclusiveCode, afterExclusive: fs.readFileSync(path, "utf8") } };
   } finally {
