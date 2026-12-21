@@ -109,7 +109,7 @@ infrastructure. It is available today; to test on it, email <hi@wdl.dev>.
 
 ## Architecture Summary
 
-![WDL architecture overview](wdl-architecture.png)
+![WDL services and storage](wdl-architecture.svg)
 
 The platform is split into seven app services plus shared state:
 
@@ -117,25 +117,22 @@ The platform is split into seven app services plus shared state:
 |---|---|
 | `gateway` | Public/control ingress, host routing, custom pattern routing, and WebSocket proxy/reconnect path. |
 | `user-runtime` | Tenant worker runtime pool, public-only outbound, local redis-proxy sidecar. |
-| `system-runtime` | Control/auth/static system workers and privileged `__system__` runtime pool. |
+| `system-runtime` | Static Control and Auth workers, privileged `__system__` Workers and a local redis-proxy sidecar. |
 | `d1-runtime` | D1 SQLite execution with owner leases and supervised workerd process. |
-| `do-runtime` | Durable Object native facets, SQLite storage, alarms, owner leases, and WebSockets. |
+| `do-runtime` | Supervised workerd with native Durable Object facets, SQLite, owner leases, alarms, WebSockets and a local redis-proxy sidecar. |
 | `scheduler` | Cron, queue, and workflow tick dispatch. |
 | `workflows` | Workflow state machine, DB 2 owner, and DO alarm delivery backend. |
 
-Valkey/Redis uses a deliberate logical split:
+The active Valkey/Redis databases have distinct roles:
 
 - DB 0 on the Control endpoint: control metadata, bundles, routes, auth, lifecycle,
   D1/DO owner state, and workflow definitions.
-- DB 0 on the Workflows endpoint: the Workflows schema-migration state. It shares the
-  Control database only when both services use the same endpoint.
 - DB 1: data-plane KV, queue streams, delayed queues, orphan streams, log-tail streams.
 - DB 2: workflow instance state, step records, ready/due shards, events, run leases.
-- DB 15: inactive schema-2 Workflow archive, retained until explicitly deleted after migration.
 
-S3-compatible storage backs ASSETS and R2. D1 and Durable Object SQLite files live on
-workerd `localDisk` storage. In production-shaped environments, those map to managed or
-provisioned storage; in local compose they map to volumes and `s3mock`.
+S3-compatible storage backs ASSETS and R2. D1 and Durable Objects each use separate
+workerd `localDisk` storage for SQLite: EFS on ECS, ReadWriteMany volumes on
+Kubernetes and named volumes in Docker Compose.
 
 ### High Availability And Failover
 
@@ -318,8 +315,8 @@ as platform state.
 Production deployments should also run replica counts and rollout policies that match
 the service's ownership contract: stateless workerd pools can be scaled horizontally,
 scheduler dispatch is replica-safe but may pause briefly during rollout, and D1/DO
-require stable per-replica storage identity plus private supervisor drain/renew access
-before scaling beyond one task.
+require shared storage, distinct owner endpoints and private supervisor drain/renew
+access before scaling beyond one task.
 
 ## Project Layout
 

@@ -2,14 +2,15 @@
 
 ## Unreleased
 
-- Updated workerd to `1.20261217.1` and Workers types to `5.20261217.1`. The maximum compatibility date is `2026-12-31` (future UTC dates still rejected). Experimental outbound UDP remains unsupported.
-- The runtime can reclaim abandoned pending stream reads and SQL cursor cycles. This release also improves TCP and WebSocket teardown, sizes V8 background threads to container limits, and fixes Node URL errors, symlink handling and diagnostics subscriptions.
+## wdl.20261217.1 - 2026-12-21
+
+- Updated workerd and Workers types to `1.20261217.1` and `5.20261217.1`. Maximum compatibility date: `2026-12-31` (future UTC dates still rejected). Experimental outbound UDP remains unsupported.
+- The runtime now reclaims abandoned stream reads and SQL cursor cycles, improves TCP and WebSocket teardown, and sizes V8 background thread pools to container limits. Node fixes cover URL errors, directory symlinks and diagnostics subscriptions.
+- Added an optional per-isolate memory limit for dynamic Workers in `user-runtime`, off by default. Pinned calls and rollbacks can reload an evicted Worker version after a native unload. Transient bundle read failures no longer require a Runtime restart.
+- Workflows retry transient bundle read failures. At the dispatch deadline, Runtime attempts to cancel the pending `run()` RPC, including during cold start. Timeouts remain retryable and cancellation does not undo side effects.
+- Cron and Queue dispatches distinguish Worker load failures from handler errors. The `queue_batch_duration_ms` metric and `queue_batch_dispatched` log now report `outcome=error` for handler exceptions and `exceededMemory` even when the dispatch envelope reports `ok`. Retry and DLQ policies are unchanged.
 - Refreshed Node and Rust dependencies, including TypeScript `7.1.2` and Tokio `1.55.0`.
-- Added an opt-in per-isolate memory limit for dynamic Workers in `user-runtime` (off by default).
-- Scheduler now records `outcome=error` in the `queue_batch_duration_ms` metric and `queue_batch_dispatched` log for handler exceptions and `exceededMemory`, even when the dispatch envelope reports `ok`. Retry and DLQ policies are unchanged.
-- Fixed historical Worker eviction after a native unload so pinned calls and rollbacks can reload the same version. Transient bundle read failures no longer require a Runtime restart.
-- Workflows retry transient bundle read failures instead of failing the instance. Cron and Queue report bundle load failures separately from handler exceptions without changing delivery policy.
-- Runtime now attempts to cancel a pending Workflow `run()` RPC at its dispatch deadline, including while the Worker is still loading. Timeouts remain retryable and do not roll back side effects.
+- **Deployment:** Roll Scheduler before the Runtime pools for accurate load-failure reporting. Upgrade the user-runtime image and compiled configs before enabling the memory limit. No state migration is required from `wdl.20261216.1`.
 
 ## wdl.20261216.1 - 2026-12-18
 

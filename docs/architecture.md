@@ -10,6 +10,8 @@ For the concise repository-wide invariants used by coding agents, see
 
 ## System Shape
 
+![WDL services and storage](../wdl-architecture.svg)
+
 WDL is a self-hosted multi-tenant Workers platform built on stock Cloudflare workerd. It
 does not patch workerd. User bundles are stored in Valkey/Redis and loaded dynamically
 through workerd's `workerLoader` API. Every tenant request is scoped to a namespace,
@@ -20,12 +22,11 @@ The platform is split into these service families:
 
 - Gateway: public ingress and admin-host ingress.
 - Runtime pools: user-runtime and system-runtime workerd services.
-- Stateful runtimes: d1-runtime and do-runtime workerd services with localDisk storage
-  on EFS.
+- Stateful runtimes: d1-runtime and do-runtime run on supervised workerd processes.
 - Rust services: scheduler, workflows, redis-proxy sidecars, and supervisors.
 - Control/auth: static workerd workers hosted through system-runtime.
-- Data stores: Valkey logical DBs, EFS localDisk for D1/DO, and S3-compatible object
-  storage for assets/R2 and cleanup.
+- Data stores: Valkey logical DBs, SQLite on workerd `localDisk` for D1/DO, and
+  S3-compatible object storage for ASSETS and R2.
 
 The deployable app service inventory is:
 
@@ -37,15 +38,16 @@ The deployable app service inventory is:
   privileged `__system__` loaded workers. It also has a local `redis-proxy` sidecar.
 - `d1-runtime`: workerd service for D1 SQLite execution. A `supervisor` process is PID
   1, owns local drain/renew orchestration, and spawns workerd as a child.
-- `do-runtime`: workerd service for Durable Object facet execution. A `supervisor`
-  process is PID 1, owns local drain/renew orchestration, and spawns workerd as a child.
+- `do-runtime`: workerd service for Durable Object facets. It uses the same supervisor
+  model as D1 and a local `redis-proxy` sidecar for Worker loads and bindings.
 - `scheduler`: Rust service for cron, queue, and workflow tick dispatch.
-- `workflows`: Rust service that owns workflow instance state in Valkey DB 2.
+- `workflows`: Rust service that owns workflow instance state in Valkey DB 2 and
+  dispatches Durable Object alarms to `do-runtime`.
 
-In local compose these services run with Valkey/Redis and `s3mock`. Production-shaped
-environments replace those dependencies with managed or provisioned equivalents. Each
-service can run multiple replicas when the owning module's concurrency contract allows
-it; D1/DO require per-replica storage identity when scaled beyond one task.
+Local Compose runs Valkey and `s3mock` and mounts separate volumes for D1 and DO.
+The Terraform deployment uses separate EFS file systems; Kubernetes uses separate
+ReadWriteMany claims. Replicas of each stateful service share its files but need
+distinct owner identities and directly addressable endpoints.
 
 The production HA model is single-region and replica-oriented. WDL does not provide a
 global edge control plane or cross-region replication, but it does provide explicit
@@ -64,6 +66,8 @@ Important sockets and ports:
 - D1 runtime: `:8787`.
 - DO runtime: `:8788`.
 - Workflows service: `:9120`.
+- Scheduler health and metrics: `:9110` by default.
+- Local redis-proxy for user-runtime, system-runtime and do-runtime: `:7070`.
 
 Source layout follows the service boundaries:
 
@@ -100,11 +104,12 @@ posture.
 
 ## Main Request Paths
 
-Tenant HTTP/WebSocket traffic:
+Worker HTTP/WebSocket traffic:
 
 1. Client reaches gateway on the public socket.
 2. Gateway resolves subdomain or pattern routes from Redis.
-3. Gateway forwards to the runtime loader socket with `x-worker-id`.
+3. Gateway forwards `x-worker-id` to the loader on `:8081`. Tenant routes go to
+   `user-runtime`; host patterns targeting `__system__` go to `system-runtime`.
 4. Runtime loads the immutable worker bundle through `workerLoader`.
 5. Runtime materializes bindings and invokes the worker.
 
@@ -115,7 +120,8 @@ and client-frame buffering after the initial `101` response.
 Admin/control traffic:
 
 1. Client reaches the control URL.
-2. Gateway's `ADMIN_HOST` branch forwards to control in system-runtime.
+2. Gateway's `ADMIN_HOST` branch bypasses Worker routing and forwards to the
+   static Control worker on `system-runtime:8082`.
 3. Control asks auth to verify the token and action.
 4. Control handlers mutate Redis metadata, object storage, or service-specific control
    APIs.

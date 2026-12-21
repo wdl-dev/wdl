@@ -28,8 +28,9 @@ Service families:
 - workerd pools: gateway, user-runtime, system-runtime
 - stateful runtimes: d1-runtime, do-runtime
 - Rust services: scheduler, workflows, redis-proxy sidecars, supervisors
-- data plane storage with Redis-compatible logical DBs, S3-compatible object
-  buckets, and EFS localDisk for D1/DO
+- object storage: S3-compatible buckets for ASSETS and R2
+- state stores: Valkey logical databases and separate D1/DO `localDisk` mounts
+  (EFS on ECS, ReadWriteMany volumes on Kubernetes)
 
 Local compose is the developer convenience environment, not the production delivery
 contract. It starts the same service families with local ports, Valkey, `s3mock`, and
@@ -49,7 +50,7 @@ protection, and regional backup/restore policy.
 The app services intentionally keep one container boundary per deployable service,
 except for co-located sidecars:
 
-- user-runtime and system-runtime co-locate `redis-proxy`.
+- user-runtime, system-runtime and do-runtime each have a local `redis-proxy`.
 - d1-runtime and do-runtime run through the Rust `supervisor`, which is PID 1 and owns
   local SIGTERM drain/renew before stopping the child workerd process.
 - scheduler, workflows, gateway, and the stateless runtime pools otherwise run as their
@@ -202,9 +203,10 @@ Stateful storage:
   for disconnects. Account for these descriptors when sizing the process open-file
   limit, especially for long-lived WebSocket and SSE connections. They do not create
   additional TCP connections.
-- D1/DO use owner leases, monotonic generation fences, and local drain/renew. Scaling
-  them beyond one task requires stable per-replica storage identity and private local
-  supervisor access so drain/renew never targets another replica by service alias.
+- D1/DO use owner leases, monotonic generation fences, and local drain/renew.
+  Replicas of each service share storage but need distinct task identities and
+  owner endpoints. Supervisors use private local access so drain/renew never
+  targets another replica by service alias.
 - Ordinary D1/DO task loss falls back to lease expiry and takeover by another replica;
   graceful rollout should prefer supervisor drain so ownership is released before the
   child workerd process exits.

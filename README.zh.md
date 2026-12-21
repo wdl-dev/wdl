@@ -63,7 +63,7 @@ WDL 首先是基础设施项目：operator 运行自己的 platform，tenant 用
 
 ## 架构摘要
 
-![WDL architecture overview](wdl-architecture.png)
+![WDL 服务与存储架构](wdl-architecture.svg)
 
 平台拆成七个 app service 和共享状态：
 
@@ -71,21 +71,19 @@ WDL 首先是基础设施项目：operator 运行自己的 platform，tenant 用
 |---|---|
 | `gateway` | public/control ingress、host routing、自定义 pattern routing、WebSocket proxy/reconnect path。 |
 | `user-runtime` | tenant worker runtime pool、public-only outbound、本地 redis-proxy sidecar。 |
-| `system-runtime` | control/auth/static system worker 和特权 `__system__` runtime pool。 |
+| `system-runtime` | 静态 Control 和 Auth worker、特权 `__system__` Worker 及本地 redis-proxy sidecar。 |
 | `d1-runtime` | D1 SQLite execution，使用 owner lease 和 supervisor 管理 workerd process。 |
-| `do-runtime` | Durable Object native facet、SQLite storage、alarm、owner lease 和 WebSocket。 |
+| `do-runtime` | 由 supervisor 管理的 workerd，提供 Durable Object 原生 facet、SQLite、owner lease、alarm、WebSocket 和本地 redis-proxy sidecar。 |
 | `scheduler` | cron、queue 和 workflow tick dispatch。 |
 | `workflows` | Workflow state machine、DB 2 owner 和 DO alarm delivery backend。 |
 
-Valkey/Redis 使用明确的逻辑切分：
+正常运行时，Valkey/Redis 的逻辑库按职责划分：
 
 - Control endpoint 的 DB 0：control metadata、bundle、route、auth、lifecycle、D1/DO owner state 和 workflow definition。
-- Workflows endpoint 的 DB 0：Workflows schema-migration state；只有两个服务共用 endpoint 时才与 Control 位于同一数据库。
 - DB 1：data-plane KV、queue stream、delayed queue、orphan stream、log-tail stream。
 - DB 2：workflow instance state、step record、ready/due shard、event、run lease。
-- DB 15：inactive schema-2 Workflow archive，迁移后仍保留，直到用户显式删除。
 
-S3-compatible storage 承载 ASSETS 和 R2。D1 和 Durable Object SQLite 文件使用 workerd `localDisk`。在 production-shaped 环境里，这些会映射到 managed 或 provisioned storage；本地 compose 使用 volume 和 `s3mock`。
+S3 兼容对象存储承载 ASSETS 和 R2。D1 和 Durable Objects 分别使用独立的 workerd `localDisk` 存储 SQLite 文件：ECS 使用 EFS，Kubernetes 使用 ReadWriteMany 卷，Docker Compose 使用命名卷。
 
 ### 高可用与故障切换
 
@@ -225,7 +223,7 @@ Integration runner 行为、sharding、artifacts 和 debug flags 见 [docs/testi
 
 这些交付路径共享同一套 service model 和 image contract。生产部署应保持 Redis/Valkey 私有、runtime internal socket 私有，并把 object storage、D1/DO localDisk storage 和 secret-envelope root material 当作平台状态保护。
 
-生产部署还应让 replica count 和 rollout policy 匹配对应 service 的 ownership contract：无状态 workerd pool 可以水平扩展，scheduler dispatch 是副本安全的，但 rollout 期间可能短暂停顿；D1/DO 超过 1 个 task 时需要稳定的 per-replica storage identity，并保持 supervisor drain/renew 只走私有本地入口。
+生产部署还应让 replica count 和 rollout policy 匹配对应 service 的 ownership contract：无状态 workerd pool 可以水平扩展，scheduler dispatch 是副本安全的，但 rollout 期间可能短暂停顿；D1/DO 超过 1 个 task 时需要共享存储和独立的 owner 端点，并保持 supervisor drain/renew 只走私有本地入口。
 
 ## 项目布局
 

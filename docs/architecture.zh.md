@@ -6,16 +6,18 @@
 
 ## 系统形态
 
+![WDL 服务与存储架构](../wdl-architecture.svg)
+
 WDL 是基于 stock Cloudflare workerd 的自托管多租户 Workers 平台，不 patch workerd。用户 bundle 存在 Valkey/Redis 中，runtime 通过 workerd `workerLoader` API 动态加载。每个 tenant request 都绑定到 namespace；namespace 也是 routing、binding、secret 和 lifecycle index 使用的 account 边界。
 
 平台分为几类服务：
 
 - Gateway：公开入口和 admin-host 入口。
 - Runtime pools：user-runtime 和 system-runtime workerd 服务。
-- Stateful runtimes：d1-runtime 和 do-runtime workerd 服务，使用 EFS 上的 localDisk。
+- Stateful runtimes：d1-runtime 和 do-runtime 由 supervisor 管理各自的 workerd 进程。
 - Rust services：scheduler、workflows、redis-proxy sidecar 和 supervisor。
 - Control/auth：通过 system-runtime 承载的静态 workerd worker。
-- Data stores：Valkey logical DB、D1/DO 的 EFS localDisk、assets/R2/cleanup 使用的 S3-compatible object storage。
+- Data stores：Valkey 逻辑 DB、D1/DO 在 workerd `localDisk` 上的 SQLite，以及 ASSETS 和 R2 使用的 S3 兼容对象存储。
 
 可部署的 app service 清单：
 
@@ -23,11 +25,11 @@ WDL 是基于 stock Cloudflare workerd 的自托管多租户 Workers 平台，�
 - `user-runtime`：tenant worker 的 workerd runtime pool，带本地 `redis-proxy` sidecar，暴露 loader socket 和私有 internal dispatch socket。
 - `system-runtime`：control/auth/static system worker 以及特权 `__system__` loaded worker 的 workerd runtime pool，同样带本地 `redis-proxy` sidecar。
 - `d1-runtime`：D1 SQLite 执行的 workerd service。`supervisor` 作为 PID 1，负责本地 drain/renew 编排，并把 workerd 作为 child process 启动。
-- `do-runtime`：Durable Object facet 执行的 workerd service。`supervisor` 作为 PID 1，负责本地 drain/renew 编排，并把 workerd 作为 child process 启动。
+- `do-runtime`：执行 Durable Object facet 的 workerd 服务。与 D1 使用相同的 supervisor 模式，另有本地 `redis-proxy` sidecar 用于加载 Worker 和处理绑定请求。
 - `scheduler`：Rust service，负责 cron、queue 和 workflow tick dispatch。
-- `workflows`：Rust service，拥有 Valkey DB 2 中的 workflow instance state。
+- `workflows`：Rust 服务，管理 Valkey DB 2 中的工作流实例状态，并向 `do-runtime` 派发 Durable Object alarm。
 
-本地 compose 中这些服务与 Valkey/Redis 和 `s3mock` 一起运行。Production-shaped 环境会把这些依赖替换成 managed 或 provisioned 等价物。当 owner module 的并发合同允许时，每个 service 都可以多副本运行；D1/DO 超过 1 个 task 时需要 per-replica storage identity。
+本地 Compose 运行 Valkey 和 `s3mock`，为 D1 和 DO 分别挂载独立的数据卷。Terraform 部署使用两个独立的 EFS 文件系统，Kubernetes 则使用两个独立的 ReadWriteMany PVC。每个有状态服务的副本共享该服务的文件，但每个副本都需要独立的 owner 身份和可直接寻址的端点。
 
 Production HA 模型是单区域、基于 replica 的模型。WDL 不提供 global edge control plane 或跨区域复制，但在一个 operator-owned region 内提供明确 recovery contract：无状态 service family 可以放在 service discovery 后多副本运行，stateful owner 由 Redis lease 和 generation fence 保护，scheduler projection 可修复，workflows 进度由 DB 2 lease 和 run token 保护。因此 task 或 pod replacement 应是可恢复事件，而不是 metadata mutation。
 
@@ -40,6 +42,8 @@ Production HA 模型是单区域、基于 replica 的模型。WDL 不提供 glob
 - D1 runtime：`:8787`。
 - DO runtime：`:8788`。
 - Workflows service：`:9120`。
+- Scheduler 健康检查和指标：默认 `:9110`。
+- user-runtime、system-runtime 和 do-runtime 的本地 redis-proxy：`:7070`。
 
 源码布局跟 service boundary 对齐：
 
@@ -65,11 +69,11 @@ Workerd tier 使用 `index.js` 作为 entrypoint，`config*.capnp` 作为 worker
 
 ## 主要请求路径
 
-Tenant HTTP/WebSocket 流量：
+Worker HTTP/WebSocket 流量：
 
 1. Client 进入 gateway public socket。
 2. Gateway 从 Redis 解析 subdomain route 或 pattern route。
-3. Gateway 带 `x-worker-id` 转发到 runtime loader socket。
+3. Gateway 携带 `x-worker-id` 转发到 `:8081` 的 loader。租户路由进入 `user-runtime`，指向 `__system__` 的 host pattern 进入 `system-runtime`。
 4. Runtime 通过 `workerLoader` 加载 immutable worker bundle。
 5. Runtime materialize bindings 并调用 worker。
 
@@ -78,7 +82,7 @@ WebSocket upgrade 由 gateway 在本地终结公开 `WebSocketPair`，再直接�
 Admin/control 流量：
 
 1. Client 进入 control URL。
-2. Gateway 的 `ADMIN_HOST` 分支转发到 system-runtime 中的 control。
+2. Gateway 的 `ADMIN_HOST` 分支绕过 Worker 路由，直接转发到 `system-runtime:8082` 上的静态 Control worker。
 3. Control 调 auth 校验 token 和 action。
 4. Control handler 修改 Redis metadata、object storage 或 service-specific control API。
 

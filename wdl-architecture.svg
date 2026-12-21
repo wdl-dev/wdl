@@ -1,0 +1,224 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1480 790" width="1480" height="790" role="img" aria-labelledby="title description">
+  <title id="title">WDL: self-hosted multi-tenant Workers on stock workerd</title>
+  <desc id="description">Gateway routes Worker requests to the user or system pool and admin traffic to Control. Both pools call D1, Durable Objects and Workflows. Scheduler dispatches cron and queue events and wakes Workflows. Workflows dispatches runs to the pools and alarms to Durable Objects. Valkey holds control, data and workflow state.</desc>
+  <style>
+  svg { font-family: Arial, "Liberation Sans", sans-serif; }
+  text { fill: #162840; font-size: 19px; }
+  .brand { fill: #225cc4; font-size: 36px; font-weight: 700; }
+  .title { font-size: 26px; font-weight: 600; }
+  .heading { font-size: 23px; font-weight: 700; }
+  .detail { fill: #354960; }
+  .small { font-size: 17px; fill: #354960; }
+  .label { font-size: 17px; font-weight: 600; fill: #354960; }
+  .number { font-size: 17px; font-weight: 700; fill: white; }
+  .canvas { fill: white; }
+  .node { stroke-width: 1.8; }
+  .client { fill: #fff4c6; stroke: #b28a25; }
+  .gateway { fill: #dfedff; stroke: #5388d2; }
+  .tenant { fill: #dbf5e7; stroke: #39946e; }
+  .system { fill: #e4e9fc; stroke: #7388c7; }
+  .stateful { fill: #ffecd6; stroke: #ca8637; }
+  .rust { fill: #efe6fe; stroke: #9569c5; }
+  .store { fill: #f1f4f7; stroke: #8b9cad; }
+  .pools { fill: #edf3fa; stroke: #748ea9; }
+  .valkey { fill: #e8eff6; stroke: #748ea9; }
+  .mesh { fill: #f4f7fb; stroke: #7a8fa9; stroke-dasharray: 6 5; }
+  .rule { stroke: #a8b9ca; stroke-width: 1.5; }
+  .worker { fill: #225cc4; }
+  .engine { fill: #7142aa; }
+  .wire { fill: none; stroke-width: 2.5; stroke-linejoin: round; }
+  .request { stroke: #225cc4; }
+  .dispatch { stroke: #7142aa; }
+  .data { stroke: #526b85; }
+  .data-tip { fill: #526b85; }
+  @media (prefers-color-scheme: dark) {
+    .canvas { fill: #0d1117; }
+    text { fill: #f0f6fc; }
+    .brand { fill: #8fbdff; }
+    .detail, .small, .label { fill: #d6e3f2; }
+    .number { fill: #0d1117; }
+    .client { fill: #342d16; stroke: #c6a451; }
+    .gateway { fill: #122d4e; stroke: #639be0; }
+    .tenant { fill: #0e352d; stroke: #44b996; }
+    .system { fill: #222d55; stroke: #93a8fa; }
+    .stateful { fill: #392716; stroke: #cc9058; }
+    .rust { fill: #2e2146; stroke: #ae8cdf; }
+    .store, .mesh { fill: #161d27; }
+    .pools, .valkey { fill: #1a2737; }
+    .rule { stroke: #506581; }
+    .request { stroke: #8fbdff; }
+    .dispatch { stroke: #cbaaff; }
+    .data { stroke: #99b3ce; }
+    .worker { fill: #8fbdff; }
+    .engine { fill: #cbaaff; }
+    .data-tip { fill: #99b3ce; }
+  }
+</style>
+  <defs>
+    <marker id="request-tip" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="4" markerHeight="4" orient="auto">
+      <path d="M0 0 10 5 0 10Z" class="worker" />
+    </marker>
+    <marker id="dispatch-tip" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="4" markerHeight="4" orient="auto">
+      <path d="M0 0 10 5 0 10Z" class="engine" />
+    </marker>
+    <marker id="data-tip" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="4" markerHeight="4" orient="auto">
+      <path d="M0 0 10 5 0 10Z" class="data-tip" />
+    </marker>
+  </defs>
+  <rect width="1480" height="790" class="canvas" />
+  <text x="24" y="54" class="brand" text-anchor="start">WDL</text>
+  <path d="M126 24V60" class="rule" />
+  <text x="150" y="52" class="title" text-anchor="start">Self-hosted multi-tenant Workers</text>
+  <text x="1058" y="50" class="detail" text-anchor="end">Single region · 7 services</text>
+  <circle cx="1110" cy="44" r="8" class="worker" />
+  <text x="1128" y="50" class="detail" text-anchor="start">Stock workerd</text>
+  <circle cx="1318" cy="44" r="8" class="engine" />
+  <text x="1336" y="50" class="detail" text-anchor="start">Rust service</text>
+  <g id="clients" transform="translate(24 86)">
+    <rect width="208" height="116" rx="12" class="node client" />
+    <text x="104" y="40" class="heading" text-anchor="middle">Clients</text>
+    <text x="104" y="75" class="detail" text-anchor="middle">HTTP / WS / CLI</text>
+  </g>
+  <g id="s3" transform="translate(24 270)">
+    <rect width="208" height="170" rx="12" class="node store" />
+    <text x="104" y="40" class="heading" text-anchor="middle">S3-compatible</text>
+    <text x="104" y="75" class="detail" text-anchor="middle">R2 objects</text>
+    <text x="104" y="103" class="detail" text-anchor="middle">ASSETS uploads</text>
+    <text x="104" y="131" class="detail" text-anchor="middle">ASSETS cleanup</text>
+  </g>
+  <g id="localDisk" transform="translate(24 528)">
+    <rect width="208" height="186" rx="12" class="node store" />
+    <text x="104" y="40" class="heading" text-anchor="middle">localDisk</text>
+    <text x="104" y="75" class="small" text-anchor="middle">D1 and DO storage</text>
+    <text x="104" y="103" class="small" text-anchor="middle">ECS: EFS</text>
+    <text x="104" y="131" class="small" text-anchor="middle">Kubernetes: RWX</text>
+    <text x="104" y="159" class="small" text-anchor="middle">Compose: volumes</text>
+  </g>
+  <g id="gateway" transform="translate(300 86)">
+    <rect width="880" height="116" rx="12" class="node gateway" />
+    <circle cx="30" cy="32" r="15" class="worker" />
+    <text x="30" y="38" class="number" text-anchor="middle">1</text>
+    <text x="55" y="40" class="heading" text-anchor="start">gateway</text>
+    <text x="860" y="39" class="label" text-anchor="end">:8080</text>
+    <text x="20" y="75" class="detail" text-anchor="start">Subdomain and host pattern routing · WebSocket proxy and reconnect</text>
+  </g>
+  <g id="pools" transform="translate(300 270)">
+    <rect width="880" height="170" rx="12" class="node pools" />
+    <text x="440" y="152" class="label" text-anchor="middle">Each pool: workerLoader · R2 bindings · local redis-proxy :7070 for bundles, KV and queues</text>
+    <g id="user-runtime" transform="translate(16 16)">
+      <rect width="412" height="104" rx="12" class="node tenant" />
+      <circle cx="30" cy="27" r="15" class="worker" />
+      <text x="30" y="33" class="number" text-anchor="middle">2</text>
+      <text x="55" y="35" class="heading" text-anchor="start">user-runtime</text>
+      <text x="20" y="63" class="detail" text-anchor="start">Immutable tenant Worker versions</text>
+      <text x="20" y="91" class="detail" text-anchor="start">Public-only outbound</text>
+    </g>
+    <g id="system-runtime" transform="translate(452 16)">
+      <rect width="412" height="104" rx="12" class="node system" />
+      <circle cx="30" cy="27" r="15" class="worker" />
+      <text x="30" y="33" class="number" text-anchor="middle">3</text>
+      <text x="55" y="35" class="heading" text-anchor="start">system-runtime</text>
+      <text x="20" y="63" class="detail" text-anchor="start">Control and Auth · __system__ Workers</text>
+      <text x="20" y="91" class="detail" text-anchor="start">Private and public outbound</text>
+    </g>
+  </g>
+  <g id="private-mesh" transform="translate(300 467)">
+    <rect width="880" height="34" rx="12" class="node mesh" />
+    <text x="440" y="23" class="label" text-anchor="middle">Authenticated mesh · D1, DO and Workflow bindings · Runtime dispatch :8088</text>
+  </g>
+  <g id="d1-runtime" transform="translate(300 528)">
+    <rect width="194" height="186" rx="12" class="node stateful" />
+    <circle cx="30" cy="32" r="15" class="worker" />
+    <text x="30" y="38" class="number" text-anchor="middle">4</text>
+    <text x="55" y="40" class="heading" text-anchor="start">d1-runtime</text>
+    <text x="20" y="75" class="small" text-anchor="start">SQLite</text>
+    <text x="20" y="103" class="small" text-anchor="start">Owner per database</text>
+    <text x="20" y="131" class="small" text-anchor="start">Supervisor</text>
+    <text x="20" y="159" class="small" text-anchor="start">HTTP :8787</text>
+  </g>
+  <g id="do-runtime" transform="translate(534 528)">
+    <rect width="194" height="186" rx="12" class="node stateful" />
+    <circle cx="30" cy="32" r="15" class="worker" />
+    <text x="30" y="38" class="number" text-anchor="middle">5</text>
+    <text x="55" y="40" class="heading" text-anchor="start">do-runtime</text>
+    <text x="20" y="75" class="small" text-anchor="start">Native DO facets</text>
+    <text x="20" y="96" class="small" text-anchor="start">16 shards per class</text>
+    <text x="20" y="117" class="small" text-anchor="start">Supervisor</text>
+    <text x="20" y="138" class="small" text-anchor="start">redis-proxy sidecar</text>
+    <text x="20" y="159" class="small" text-anchor="start">HTTP / WS :8788</text>
+  </g>
+  <g id="scheduler" transform="translate(752 528)">
+    <rect width="194" height="186" rx="12" class="node rust" />
+    <circle cx="30" cy="32" r="15" class="engine" />
+    <text x="30" y="38" class="number" text-anchor="middle">6</text>
+    <text x="55" y="40" class="heading" text-anchor="start">scheduler</text>
+    <text x="20" y="75" class="small" text-anchor="start">Cron triggers</text>
+    <text x="20" y="103" class="small" text-anchor="start">Queue delivery</text>
+    <text x="20" y="131" class="small" text-anchor="start">Workflow ticks</text>
+    <text x="20" y="159" class="small" text-anchor="start">Metrics :9110</text>
+  </g>
+  <g id="workflows" transform="translate(986 528)">
+    <rect width="194" height="186" rx="12" class="node rust" />
+    <circle cx="30" cy="32" r="15" class="engine" />
+    <text x="30" y="38" class="number" text-anchor="middle">7</text>
+    <text x="55" y="40" class="heading" text-anchor="start">workflows</text>
+    <text x="20" y="75" class="small" text-anchor="start">Run leases</text>
+    <text x="20" y="103" class="small" text-anchor="start">Step replay</text>
+    <text x="20" y="131" class="small" text-anchor="start">DO alarm jobs</text>
+    <text x="20" y="159" class="small" text-anchor="start">HTTP :9120</text>
+  </g>
+  <g id="valkey" transform="translate(1248 86)">
+    <rect width="208" height="628" rx="12" class="node valkey" />
+    <text x="104" y="40" class="heading" text-anchor="middle">Valkey / Redis</text>
+    <text x="104" y="64.0" class="small" text-anchor="middle">Logical databases</text>
+    <path d="M18 81.5H190" class="rule" />
+    <text x="104" y="113" class="heading" text-anchor="middle">DB 0</text>
+    <text x="104" y="148" class="small" text-anchor="middle">Routes and bundles</text>
+    <text x="104" y="176" class="small" text-anchor="middle">Control and Auth</text>
+    <text x="104" y="204" class="small" text-anchor="middle">D1/DO owner leases</text>
+    <text x="104" y="232" class="small" text-anchor="middle">Generation fences</text>
+    <path d="M18 247.5H190" class="rule" />
+    <text x="104" y="277.0" class="heading" text-anchor="middle">DB 1</text>
+    <text x="104" y="312.0" class="small" text-anchor="middle">KV entries</text>
+    <text x="104" y="340.0" class="small" text-anchor="middle">Queue streams</text>
+    <text x="104" y="368.0" class="small" text-anchor="middle">Delayed messages</text>
+    <text x="104" y="396.0" class="small" text-anchor="middle">Log streams</text>
+    <path d="M18 432H190" class="rule" />
+    <text x="104" y="482" class="heading" text-anchor="middle">DB 2</text>
+    <text x="104" y="517" class="small" text-anchor="middle">Workflow instances</text>
+    <text x="104" y="545" class="small" text-anchor="middle">Steps and events</text>
+    <text x="104" y="573" class="small" text-anchor="middle">DO alarm jobs</text>
+  </g>
+  <g id="connections">
+    <path d="M232 144H300" class="wire request" marker-end="url(#request-tip)" />
+    <path d="M1180 144H1248" class="wire data" marker-end="url(#data-tip)" />
+    <text x="1214.0" y="132.0" class="label" text-anchor="middle">routes</text>
+    <path d="M300 355H232" class="wire data" marker-end="url(#data-tip)" />
+    <path d="M1180 355H1248" class="wire data" marker-end="url(#data-tip)" />
+    <text x="1214.0" y="343.0" class="label" text-anchor="middle">data</text>
+    <path d="M946 621H986" class="wire dispatch" marker-end="url(#dispatch-tip)" />
+    <text x="966.0" y="609.0" class="label" text-anchor="middle">tick</text>
+    <path d="M1180 621H1248" class="wire data" marker-end="url(#data-tip)" />
+    <text x="1214.0" y="609.0" class="label" text-anchor="middle">state</text>
+    <path d="M128 202V223M128 249V270" class="wire data" marker-end="url(#data-tip)" />
+    <text x="128.0" y="242.0" class="label" text-anchor="middle">CDN</text>
+    <path d="M514 202V223M514 249V286" class="wire request" marker-end="url(#request-tip)" />
+    <text x="514.0" y="242.0" class="label" text-anchor="middle">Tenant :8081</text>
+    <path d="M849 202V223M849 249V286" class="wire request" marker-end="url(#request-tip)" />
+    <text x="849.0" y="242.0" class="label" text-anchor="middle">__system__ :8081</text>
+    <path d="M1083 202V223M1083 249V286" class="wire request" marker-end="url(#request-tip)" />
+    <text x="1083.0" y="242.0" class="label" text-anchor="middle">Admin :8082</text>
+    <path d="M514 440V467" class="wire data" />
+    <path d="M966 440V467" class="wire data" />
+    <path d="M397 501V528" class="wire data" marker-end="url(#data-tip)" />
+    <path d="M631 501V528" class="wire data" marker-end="url(#data-tip)" />
+    <path d="M849 528V501" class="wire dispatch" marker-end="url(#dispatch-tip)" />
+    <path d="M1073 501V528" class="wire data" marker-end="url(#data-tip)" />
+    <path d="M1093 528V501" class="wire dispatch" marker-end="url(#dispatch-tip)" />
+    <path d="M397 714V758" class="wire data" />
+    <path d="M582.5 714V748q0 10 -10 10H138q-10 0 -10 -10V714" class="wire data" marker-end="url(#data-tip)" />
+    <path d="M1083 714V748q0 10 -10 10H689.5q-10 0 -10 -10V714" class="wire dispatch" marker-end="url(#dispatch-tip)" />
+    <text x="262.5" y="746" class="label" text-anchor="middle">SQLite files</text>
+    <text x="881.25" y="746" class="label" text-anchor="middle">DO alarm delivery</text>
+  </g>
+</svg>

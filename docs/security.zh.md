@@ -19,7 +19,7 @@
 | Tenant runtime | user-runtime loaded workers | 不可信 tenant code | workerd isolate、wrapper-shaped `env`、public-only outbound |
 | System runtime | system-runtime、control/auth/tail、`__system__` workers | 平台代码 | Reserved namespace + private+public outbound |
 | 私有 service mesh | d1-runtime、do-runtime、workflows、scheduler、redis-proxy sidecar | 可信平台组件 | Service Connect / security group / internal socket + `WDL_INTERNAL_AUTH_TOKEN` |
-| State stores | Valkey DB、EFS localDisk、S3-compatible storage | 平台拥有的数据服务 | Writer ownership、Redis DB split、secret envelope、storage credentials |
+| State stores | Valkey DB、D1/DO 在 workerd `localDisk` 上的 SQLite、S3-compatible storage | 平台拥有的数据服务 | Writer ownership、Redis DB split、secret envelope、storage credentials |
 | Host/infra | ECS Fargate tasks、IAM roles、task metadata | Operator 控制 | IAM least privilege、ECS Exec policy |
 
 ## 公开入口和 Admin 入口

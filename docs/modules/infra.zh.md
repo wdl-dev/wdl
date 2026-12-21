@@ -20,8 +20,8 @@ Terraform 既是 checked-in reference deployment，也是 hosted preview 使用�
 - workerd pools：gateway、user-runtime、system-runtime
 - stateful runtimes：d1-runtime、do-runtime
 - Rust services：scheduler、workflows、redis-proxy sidecars、supervisors
-- data plane storage：Redis-compatible logical DBs、S3-compatible object buckets、
-  D1/DO 的 EFS localDisk
+- 对象存储：ASSETS 和 R2 使用的 S3 兼容存储桶
+- 状态存储：Valkey 逻辑库和 D1/DO 各自的 `localDisk` 挂载（ECS 使用 EFS，Kubernetes 使用 ReadWriteMany 卷）
 
 Local compose 是开发便利环境，不是 production delivery contract。它用本地端口、Valkey、`s3mock` 和 Envoy mesh 启动同一组 service family；`d1-multi`、`do-multi` 等 profile 用于定向测试本地多副本行为。Production-shaped delivery example 是 Terraform 和 `deploy/kubernetes/` 下的 Kubernetes manifests。
 
@@ -29,7 +29,7 @@ Local compose 是开发便利环境，不是 production delivery contract。它�
 
 除 co-located sidecar 外，app service 有意保持一个可部署服务一个 container boundary：
 
-- user-runtime 和 system-runtime co-locate `redis-proxy`。
+- user-runtime、system-runtime 和 do-runtime 各自使用本地 `redis-proxy`。
 - d1-runtime 和 do-runtime 通过 Rust `supervisor` 运行；supervisor 是 PID 1，负责本地 SIGTERM drain/renew，再停止 child workerd process。
 - scheduler、workflows、gateway 和 stateless runtime pools 作为各自独立 service task/pod 运行。
 
@@ -105,7 +105,7 @@ Stateful storage：
 - Scheduler 和 Workflows 默认最多 drain 25 秒 in-flight work；Compose、Kubernetes 和 Terraform ECS 均固定 30 秒 stop window，避免平台在默认应用 drain 结束前终止进程。部署如覆盖 `SCHEDULER_SHUTDOWN_DRAIN_MS` 或 `WORKFLOWS_SHUTDOWN_DRAIN_MS`，应同步评估对应的 stop window。
 - Gateway、user-runtime 和 system-runtime 可以放在环境的 load balancing / service discovery 层后面水平扩展。本地 route cache、已加载 isolate 和 owner hint 都是优化，不是 authority。
 - Workerd 的 Unix I/O backend 为每个被监视断连的 socket 额外使用一个文件描述符。规划进程 open-file limit 时应计入这些描述符，尤其是长时间保持的 WebSocket 和 SSE connection；它们不会创建额外的 TCP connection。
-- D1/DO 使用 owner lease、monotonic generation fence 和本地 drain/renew。超过 1 个 task 时需要稳定的 per-replica storage identity，并确保 supervisor drain/renew 只走私有本地入口，不能通过 service alias 打到其他 replica。
+- D1/DO 使用 owner lease、monotonic generation fence 和本地 drain/renew。同一服务的副本共享存储，但各自需要独立的 task 身份和 owner 端点。Supervisor 的 drain/renew 只走私有本地入口，不能通过 service alias 打到其他副本。
 - 普通 D1/DO task 丢失会退回到 lease expiry，再由其他 replica takeover；graceful rollout 应优先走 supervisor drain，在 child workerd process 退出前释放 ownership。
 - Terraform 在 ECS Fargate 上运行这套应用 stack 的服务。修改 capacity policy 时应记录哪些服务可以使用 `FARGATE_SPOT`；stateful runtime 和 singleton control loop 除非重新评估 interruption 语义，否则应保持 on-demand Fargate。
 - 七个 Terraform service family 都提供 desired-count 输入，包括默认值为 `1` 的 `system_runtime_desired_count`。全停机维护可将所有 count 设为 `0`；operator 仍须清退旧 task、确认目标 revision 已收敛，再按 release 要求的顺序恢复容量。

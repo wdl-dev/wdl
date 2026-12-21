@@ -30,7 +30,7 @@ rely on today. Current code, tests, and deployed network policy remain authorita
 | Tenant runtime | user-runtime loaded workers | Untrusted tenant code | workerd isolate, wrapper-shaped `env`, public-only outbound |
 | System runtime | system-runtime, control/auth/tail, `__system__` workers | Platform code | Reserved namespace and private+public outbound |
 | Private service mesh | d1-runtime, do-runtime, workflows, scheduler, redis-proxy sidecars | Trusted platform components | Service Connect/security groups/internal sockets plus `WDL_INTERNAL_AUTH_TOKEN` |
-| State stores | Valkey DBs, EFS localDisk, S3-compatible storage | Platform-owned data services | Writer ownership, Redis DB split, secret envelopes, storage credentials |
+| State stores | Valkey DBs, SQLite on workerd `localDisk` for D1/DO, S3-compatible storage | Platform-owned data services | Writer ownership, Redis DB split, secret envelopes, storage credentials |
 | Host/infra | ECS Fargate tasks, IAM roles, task metadata | Operator-controlled | IAM least privilege, ECS Exec policy |
 
 ## Public And Admin Ingress
